@@ -1,0 +1,1462 @@
+Worked for 2m 21s
+
+Your screenshots contain three different methods that should be tested independently using JUnit 5 and Mockito.
+
+| Class                                 | Method                                   |
+| ------------------------------------- | ---------------------------------------- |
+| TaskExecutionService                  | execute() — response-processing overload |
+| OriginalDebitDetailsReaderServiceImpl | getOrignailChargesTxnDetails()           |
+| ResponseProcessorUtility              | saveResponseDetails()                    |
+
+Mock the dependencies of each class rather than calling the entire transaction-processing flow in a single unit test.
+
+### 1\. TaskExecutionServiceTest
+
+This is for the five-argument `execute()` method that returns a `String`, unlike your previous four-argument `execute()` method.
+
+### Test scenarios
+
+| TC  | Scenario                       | Expected result                |
+| --- | ------------------------------ | ------------------------------ |
+| 01  | Original debit                 | Original debit reader invoked  |
+| 02  | Interest charges               | Interest reader invoked        |
+| 03  | Reverse charges                | Reverse charges reader invoked |
+| 04  | Overdue                        | Overdue reader invoked         |
+| 05  | Transaction status enquiry     | Enquiry reader invoked         |
+| 06  | Interest amortization          | Amortization service invoked   |
+| 07  | Null transaction type          | Returns null                   |
+| 08  | Invalid transaction type       | Throws exception               |
+| 09  | Reader throws exception        | Throws wrapped exception       |
+| 10  | Response map is empty          | Returns null                   |
+| 11  | Response map is null           | Exception path                 |
+| 12  | Reader returns recovery result | Returns recovery result        |
+
+### Complete test class
+
+```java
+import org.json.JSONObject;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.Map;
+import java.util.HashMap;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class TaskExecutionServiceTest {
+
+    @InjectMocks
+    private TaskExecutionService taskExecutionService;
+
+    @Mock
+    private OriginalDebitDetailsReaderService
+            originalDebitDetailsReaderService;
+
+    @Mock
+    private IntChargesDetailsReaderService
+            intChargesDetailsReaderService;
+
+    @Mock
+    private ReverseChargesDetailsReaderService
+            reverseChargesDetailsReaderService;
+
+    @Mock
+    private OverdueIntChargesDetailsReaderService
+            overdueIntChargesDetailsReaderService;
+
+    @Mock
+    private TransactionStatusEnquiryReaderService
+            transactionStatusEnquiryReaderService;
+
+    @Mock
+    private IntAmortizationRespService
+            intAmortizationRespService;
+
+    private static final String REF_NO = "EC123456";
+
+    private static final String WORKFLOW_ID = "WF001";
+
+    private static final String STEP_EX_ID = "STEP001";
+
+    private final JSONObject rspJson = new JSONObject();
+
+    private Map<String, String> responseMap(String result) {
+
+        Map<String, String> map = new HashMap<>();
+
+        map.put(EvfsConstant.CURRENT_STEP_RESULT, result);
+
+        return map;
+    }
+
+    private String execute(String txnType) throws Exception {
+
+        return taskExecutionService.execute(
+                WORKFLOW_ID,
+                STEP_EX_ID,
+                REF_NO,
+                rspJson,
+                txnType
+        );
+    }
+
+    @Test
+    void testExecute_OriginalDebit() throws Exception {
+
+        String txnType = EvfsConstant.ORIGINAL_DEBIT;
+
+        when(originalDebitDetailsReaderService
+                .getOrignailChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.SUCCESS_RESULT));
+
+        assertEquals(
+                EvfsConstant.SUCCESS_RESULT,
+                execute(txnType)
+        );
+
+        verify(originalDebitDetailsReaderService)
+                .getOrignailChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID);
+
+        verifyNoInteractions(intChargesDetailsReaderService);
+    }
+
+    @Test
+    void testExecute_InterestCharges() throws Exception {
+
+        String txnType = EvfsConstant.INTEREST_CHARGES;
+
+        when(intChargesDetailsReaderService
+                .getIntChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.SUCCESS_RESULT));
+
+        assertEquals(
+                EvfsConstant.SUCCESS_RESULT,
+                execute(txnType)
+        );
+    }
+
+    @Test
+    void testExecute_ReverseCharges() throws Exception {
+
+        String txnType = EvfsConstant.REVERSE_CHARGES;
+
+        when(reverseChargesDetailsReaderService
+                .getReverseChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.SUCCESS_RESULT));
+
+        assertEquals(
+                EvfsConstant.SUCCESS_RESULT,
+                execute(txnType)
+        );
+    }
+
+    @Test
+    void testExecute_Overdue() throws Exception {
+
+        String txnType = EvfsConstant.OVER_DUE;
+
+        when(overdueIntChargesDetailsReaderService
+                .getOverdueIntChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.SUCCESS_RESULT));
+
+        assertEquals(
+                EvfsConstant.SUCCESS_RESULT,
+                execute(txnType)
+        );
+    }
+
+    @Test
+    void testExecute_TransactionStatusEnquiry()
+            throws Exception {
+
+        String txnType =
+                EvfsConstant.TRANSACTION_STATUS_ENQUIRY;
+
+        when(transactionStatusEnquiryReaderService
+                .getTransactionStatusEnquiryDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.SUCCESS_RESULT));
+
+        assertEquals(
+                EvfsConstant.SUCCESS_RESULT,
+                execute(txnType)
+        );
+    }
+
+    @Test
+    void testExecute_InterestAmortization()
+            throws Exception {
+
+        String txnType = EvfsConstant
+                .CONFIG_TXN_TYPE_EVFS_INTEREST_AMORTIZATION;
+
+        when(intAmortizationRespService
+                .processInterestAmortizationChargesResponse(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.SUCCESS_RESULT));
+
+        assertEquals(
+                EvfsConstant.SUCCESS_RESULT,
+                execute(txnType)
+        );
+    }
+
+    @Test
+    void testExecute_NullTxnType() throws Exception {
+
+        assertNull(execute(null));
+
+        verifyNoInteractions(
+                originalDebitDetailsReaderService,
+                intChargesDetailsReaderService,
+                reverseChargesDetailsReaderService,
+                overdueIntChargesDetailsReaderService,
+                transactionStatusEnquiryReaderService,
+                intAmortizationRespService
+        );
+    }
+
+    @Test
+    void testExecute_InvalidTxnType() {
+
+        Exception exception = assertThrows(
+                Exception.class,
+                () -> execute("INVALID_TXN")
+        );
+
+        assertTrue(exception.getMessage()
+                .contains("Unexpected TxnType input"));
+
+        assertTrue(exception.getMessage()
+                .contains(EvfsConstant.RECOVERY_RESULT));
+
+        assertNotNull(exception.getCause());
+
+        verifyNoInteractions(
+                originalDebitDetailsReaderService,
+                intChargesDetailsReaderService,
+                reverseChargesDetailsReaderService,
+                overdueIntChargesDetailsReaderService,
+                transactionStatusEnquiryReaderService,
+                intAmortizationRespService
+        );
+    }
+
+    @Test
+    void testExecute_ReaderException() throws Exception {
+
+        String txnType = EvfsConstant.ORIGINAL_DEBIT;
+
+        RuntimeException cause =
+                new RuntimeException("Database error");
+
+        when(originalDebitDetailsReaderService
+                .getOrignailChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenThrow(cause);
+
+        Exception exception = assertThrows(
+                Exception.class,
+                () -> execute(txnType)
+        );
+
+        assertTrue(exception.getMessage()
+                .contains("Database error"));
+
+        assertTrue(exception.getMessage()
+                .contains(EvfsConstant.RECOVERY_RESULT));
+
+        assertSame(cause, exception.getCause());
+    }
+
+    @Test
+    void testExecute_EmptyResponseMap() throws Exception {
+
+        String txnType = EvfsConstant.ORIGINAL_DEBIT;
+
+        when(originalDebitDetailsReaderService
+                .getOrignailChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(new HashMap<>());
+
+        assertNull(execute(txnType));
+    }
+
+    @Test
+    void testExecute_NullResponseMap() throws Exception {
+
+        String txnType = EvfsConstant.ORIGINAL_DEBIT;
+
+        when(originalDebitDetailsReaderService
+                .getOrignailChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(null);
+
+        Exception exception = assertThrows(
+                Exception.class,
+                () -> execute(txnType)
+        );
+
+        assertInstanceOf(
+                NullPointerException.class,
+                exception.getCause()
+        );
+    }
+
+    @Test
+    void testExecute_RecoveryResult() throws Exception {
+
+        String txnType = EvfsConstant.ORIGINAL_DEBIT;
+
+        when(originalDebitDetailsReaderService
+                .getOrignailChargesTxnDetails(
+                        REF_NO, rspJson, txnType,
+                        WORKFLOW_ID, STEP_EX_ID))
+                .thenReturn(responseMap(
+                        EvfsConstant.RECOVERY_RESULT));
+
+        assertEquals(
+                EvfsConstant.RECOVERY_RESULT,
+                execute(txnType)
+        );
+    }
+}
+```
+
+If you already have a `TaskExecutionServiceTest` class, add these test methods to it rather than creating another class with the same name. Use the actual dependency types and `JSONObject` import from your production class.
+
+Unlike the previous method, `STEP_RESULT` is a local variable here, so there is no need for `ReflectionTestUtils`.
+
+### 2\. OriginalDebitDetailsReaderServiceImplTest
+
+This method processes the CBS response, updates transaction history and generates the next workflow step.
+
+### Test scenarios
+
+| TC  | Scenario                             | Expected result                 |
+| --- | ------------------------------------ | ------------------------------- |
+| 01  | Response OK, payment RTGS            | Generate UTR enquiry step       |
+| 02  | Response OK, payment SBI             | Generate reversal e-cheque step |
+| 03  | Response OK, payment identifier null | Generate reversal e-cheque step |
+| 04  | Response ERR                         | Update failure status           |
+| 05  | Response ok in lowercase             | Process successfully            |
+| 06  | Invalid response type                | Throw exception                 |
+| 07  | Null response type                   | Throw exception                 |
+| 08  | Response details not saved           | Skip next workflow generation   |
+| 09  | Invoice not found                    | Throw exception                 |
+| 10  | Response utility exception           | Throw wrapped exception         |
+| 11  | Workflow status save exception       | Throw wrapped exception         |
+
+### Test class setup
+
+```java
+import org.json.JSONObject;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.NullSource;
+
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+@ExtendWith(MockitoExtension.class)
+class OriginalDebitDetailsReaderServiceImplTest {
+
+    @InjectMocks
+    private OriginalDebitDetailsReaderServiceImpl service;
+
+    @Mock
+    private ResponseProcessorUtility responseProcessorUtility;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryRepo sbiGvfVendorTxnHistoryRepo;
+
+    @Mock
+    private VendorTxnInvoiceRepo vendorTxnInvoiceRepo;
+
+    @Mock
+    private WacReferenceStatusRepository wacReferenceStatusRepo;
+
+    @Mock
+    private SbiGvfTxnParamDetailsRepo sbiGvfTxnParamDetailsRepo;
+
+    @Mock
+    private EchequeMasterRepo echequeMasterRepo;
+
+    @Mock
+    private SbiIbCreditsRepository sbiIbCreditsRepository;
+
+    @Mock
+    private WacReferenceDetailsRepository wacReferenceDetailsRepo;
+
+    @Mock
+    private ResponseDTO responseDTO;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryEntity historyEntity;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryEntity interestHistoryEntity;
+
+    @Mock
+    private VendorTxnInvoiceEntity invoiceEntity;
+
+    @Mock
+    private EchequeMasterEntity echequeMasterEntity;
+
+    @Mock
+    private SbiIbCreditsEntity sbiIbCreditsEntity;
+
+    private static final String REF_NO = "EC123456";
+
+    private static final String CET_REF = "CET123456";
+
+    private static final String CREDIT_REF = "CR123456";
+
+    private static final String WORKFLOW_ID = "WF001";
+
+    private static final String STEP_EX_ID = "STEP001";
+
+    private static final String TXN_TYPE =
+            EvfsConstant.ORIGINAL_DEBIT;
+
+    private final JSONObject rspJson = new JSONObject();
+
+    // Add the following helper methods and tests.
+}
+```
+
+### Common mocking methods
+
+### Mock response and transaction data
+
+```java
+private void mockInitialData(String resType)
+        throws Exception {
+
+    when(responseProcessorUtility.getResponseDTO(
+            REF_NO, rspJson, TXN_TYPE,
+            WORKFLOW_ID, STEP_EX_ID))
+            .thenReturn(responseDTO);
+
+    when(responseDTO.getResType())
+            .thenReturn(resType);
+
+    when(sbiGvfVendorTxnHistoryRepo
+            .findByReferenceNo(REF_NO))
+            .thenReturn(historyEntity);
+
+    when(historyEntity.getReferenceNo())
+            .thenReturn(REF_NO);
+
+    when(vendorTxnInvoiceRepo.findByEchequeNo(REF_NO))
+            .thenReturn(Optional.of(invoiceEntity));
+
+    when(echequeMasterRepo.findByEchequeNo(REF_NO))
+            .thenReturn(echequeMasterEntity);
+
+    when(sbiIbCreditsRepository.findByReferenceNo(REF_NO))
+            .thenReturn(sbiIbCreditsEntity);
+}
+```
+
+### Mock save response details
+
+```java
+private void mockSaveResponse(boolean isDataSaved)
+        throws Exception {
+
+    when(responseProcessorUtility.saveResponseDetails(
+            REF_NO,
+            false,
+            rspJson,
+            responseDTO,
+            WORKFLOW_ID,
+            STEP_EX_ID,
+            TXN_TYPE))
+            .thenReturn(isDataSaved);
+}
+```
+
+### Mock output map data
+
+```java
+private void mockResponseMapData() {
+
+    when(invoiceEntity.getEchequeNo())
+            .thenReturn(REF_NO);
+
+    when(invoiceEntity.getImCode())
+            .thenReturn("101");
+}
+```
+
+### Common execution method
+
+```java
+private Map<String, String> execute() throws Exception {
+
+    return service.getOrignailChargesTxnDetails(
+            REF_NO,
+            rspJson,
+            TXN_TYPE,
+            WORKFLOW_ID,
+            STEP_EX_ID
+    );
+}
+```
+
+### Capture workflow status entity
+
+```java
+private WacReferenceStatusEntity getSavedStatus() {
+
+    ArgumentCaptor<WacReferenceStatusEntity> captor =
+            ArgumentCaptor.forClass(
+                    WacReferenceStatusEntity.class
+            );
+
+    verify(wacReferenceStatusRepo)
+            .save(captor.capture());
+
+    return captor.getValue();
+}
+```
+
+### Actual test cases
+
+### Test 1: Successful RTGS transaction
+
+```java
+@Test
+void testOriginalDebit_RtgsSuccess() throws Exception {
+
+    mockInitialData("OK");
+    mockSaveResponse(true);
+    mockResponseMapData();
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn("RTGS");
+
+    when(sbiIbCreditsEntity.getCreditReferenceNo())
+            .thenReturn(CREDIT_REF);
+
+    Map<String, String> result = execute();
+
+    assertNotNull(result);
+
+    assertEquals(
+            EvfsConstant.ORIGINAL_DEBIT_SUCCESS_RESULT,
+            result.get(EvfsConstant.CURRENT_STEP_RESULT)
+    );
+
+    assertEquals(
+            REF_NO,
+            result.get(EvfsConstant.ECHEQUE_NO)
+    );
+
+    assertEquals(
+            WORKFLOW_ID,
+            result.get(EvfsConstant.NEXT_WORKFLOW_ID)
+    );
+
+    assertEquals(
+            REF_NO,
+            result.get(EvfsConstant.NEXT_REF_NUMBER)
+    );
+
+    assertNull(result.get(EvfsConstant.NEXT_STEP_ID));
+
+    assertEquals(
+            "101",
+            result.get(EvfsConstant.IM_CODE)
+    );
+
+    WacReferenceStatusEntity status = getSavedStatus();
+
+    assertEquals(
+            "check_utr_status_enquiry_revamp",
+            status.getStepId()
+    );
+
+    assertEquals(
+            "utrenquiry_required",
+            status.getLastEvent()
+    );
+
+    assertEquals(
+            CREDIT_REF,
+            status.getWacRefStatusAndDtlsKey()
+                    .getReferenceNo()
+    );
+
+    assertEquals(
+            EvfsConstant.ORIGINAL_DEBIT_SUCCESS_RESULT,
+            status.getLastEventResult()
+    );
+
+    assertEquals("WACREVAMP", status.getRunNo());
+
+    assertEquals(0, status.getWorkCount());
+
+    assertNull(status.getErrorCode());
+
+    assertNotNull(status.getCreationTime());
+
+    verify(wacReferenceDetailsRepo)
+            .saveWacReferenceDetails(any());
+
+    verify(historyEntity).setStatusCode("Success");
+
+    verify(historyEntity)
+            .setLastModTime(any(LocalDateTime.class));
+
+    verify(sbiGvfVendorTxnHistoryRepo)
+            .save(historyEntity);
+
+    verify(sbiGvfVendorTxnHistoryRepo, never())
+            .findInterestByOriginalReferenceNo(anyString());
+
+    verify(responseDTO)
+            .setEchequeMaster(echequeMasterEntity);
+
+    verify(responseDTO)
+            .setSbiGvfVendorTxnHistoryEntity(historyEntity);
+
+    verify(responseDTO)
+            .setVendorTxnInvoiceEntity(invoiceEntity);
+
+    verify(responseDTO)
+            .setSbiIbCreditsEntity(sbiIbCreditsEntity);
+}
+```
+
+### Test 2: Successful non-RTGS transaction
+
+This covers the reversal e-cheque generation branch, including a null payment identifier.
+
+```java
+@ParameterizedTest
+@NullSource
+@ValueSource(strings = {"SBI", "NEFT"})
+void testOriginalDebit_ReversalRequired(String paymentType)
+        throws Exception {
+
+    mockInitialData("OK");
+    mockSaveResponse(true);
+    mockResponseMapData();
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn(paymentType);
+
+    when(sbiGvfVendorTxnHistoryRepo
+            .findInterestByOriginalReferenceNo(REF_NO))
+            .thenReturn(interestHistoryEntity);
+
+    when(invoiceEntity.getReferenceNumber())
+            .thenReturn(CET_REF);
+
+    Map<String, String> result = execute();
+
+    assertEquals(
+            EvfsConstant.ORIGINAL_DEBIT_SUCCESS_RESULT,
+            result.get(EvfsConstant.CURRENT_STEP_RESULT)
+    );
+
+    verify(interestHistoryEntity)
+            .setChildStatus("Pending");
+
+    verify(interestHistoryEntity)
+            .setLastModTime(any(LocalDateTime.class));
+
+    verify(sbiGvfVendorTxnHistoryRepo)
+            .save(interestHistoryEntity);
+
+    WacReferenceStatusEntity status = getSavedStatus();
+
+    assertEquals(
+            "createreversalecheque",
+            status.getStepId()
+    );
+
+    assertEquals(
+            "reversaltxn_required",
+            status.getLastEvent()
+    );
+
+    assertEquals(
+            CET_REF,
+            status.getWacRefStatusAndDtlsKey()
+                    .getReferenceNo()
+    );
+
+    verify(wacReferenceDetailsRepo)
+            .saveWacReferenceDetails(any());
+
+    verify(historyEntity).setStatusCode("Success");
+
+    verify(sbiGvfVendorTxnHistoryRepo)
+            .save(historyEntity);
+}
+```
+
+### Test 3: Error response from CBS
+
+Covers `resType.equalsIgnoreCase("ERR")`.
+
+```java
+@ParameterizedTest
+@ValueSource(strings = {"ERR", "err"})
+void testOriginalDebit_ErrorResponse(String resType)
+        throws Exception {
+
+    mockInitialData(resType);
+    mockSaveResponse(true);
+    mockResponseMapData();
+
+    when(responseDTO.getErrorCode())
+            .thenReturn("91");
+
+    when(responseProcessorUtility
+            .getCurrentStepResultForErrorCode(
+                    TXN_TYPE,
+                    "91",
+                    REF_NO,
+                    WORKFLOW_ID,
+                    STEP_EX_ID))
+            .thenReturn(EvfsConstant.RECOVERY_RESULT);
+
+    Map<String, String> result = execute();
+
+    assertEquals(
+            EvfsConstant.RECOVERY_RESULT,
+            result.get(EvfsConstant.CURRENT_STEP_RESULT)
+    );
+
+    assertEquals(
+            "closed",
+            result.get(EvfsConstant.NEXT_STEP_ID)
+    );
+
+    assertEquals(
+            "NA",
+            result.get(EvfsConstant.NEXT_REF_NUMBER)
+    );
+
+    verify(responseDTO)
+            .setCurrentStepResult(
+                    EvfsConstant.RECOVERY_RESULT);
+
+    verify(historyEntity).setStatusCode("Failure");
+
+    verify(sbiGvfVendorTxnHistoryRepo)
+            .save(historyEntity);
+
+    verifyNoInteractions(wacReferenceStatusRepo);
+    verifyNoInteractions(wacReferenceDetailsRepo);
+}
+```
+
+### Test 4: Invalid response type
+
+```java
+@ParameterizedTest
+@ValueSource(strings = {"INVALID", "", "FAILED"})
+void testOriginalDebit_InvalidResponse(String resType)
+        throws Exception {
+
+    mockInitialData(resType);
+
+    Exception exception = assertThrows(
+            Exception.class,
+            this::execute
+    );
+
+    assertTrue(exception.getMessage()
+            .contains("Wrong response type"));
+
+    assertNotNull(exception.getCause());
+
+    verify(responseProcessorUtility, never())
+            .saveResponseDetails(
+                    anyString(), anyBoolean(), any(),
+                    any(), anyString(), anyString(),
+                    anyString()
+            );
+
+    verifyNoInteractions(wacReferenceStatusRepo);
+    verifyNoInteractions(wacReferenceDetailsRepo);
+
+    verify(sbiGvfVendorTxnHistoryRepo, never())
+            .save(any());
+}
+```
+
+### Test 5: Null response type
+
+```java
+@Test
+void testOriginalDebit_NullResponseType()
+        throws Exception {
+
+    mockInitialData(null);
+
+    Exception exception = assertThrows(
+            Exception.class,
+            this::execute
+    );
+
+    assertInstanceOf(
+            NullPointerException.class,
+            exception.getCause()
+    );
+
+    verifyNoInteractions(wacReferenceStatusRepo);
+    verifyNoInteractions(wacReferenceDetailsRepo);
+}
+```
+
+### Test 6: Response details not saved
+
+Covers the false branch of `if (isDataSaved)`.
+
+```java
+@Test
+void testOriginalDebit_DataNotSaved()
+        throws Exception {
+
+    mockInitialData("OK");
+    mockSaveResponse(false);
+    mockResponseMapData();
+
+    Map<String, String> result = execute();
+
+    assertEquals(
+            EvfsConstant.ORIGINAL_DEBIT_SUCCESS_RESULT,
+            result.get(EvfsConstant.CURRENT_STEP_RESULT)
+    );
+
+    verifyNoInteractions(wacReferenceStatusRepo);
+    verifyNoInteractions(wacReferenceDetailsRepo);
+
+    verify(sbiGvfVendorTxnHistoryRepo, never())
+            .findInterestByOriginalReferenceNo(anyString());
+
+    verify(historyEntity).setStatusCode("Success");
+
+    verify(sbiGvfVendorTxnHistoryRepo)
+            .save(historyEntity);
+}
+```
+
+Notice that according to the visible implementation, even when `isDataSaved` is false, the original transaction history is still updated to `Success`. This test validates your existing behaviour, not necessarily the desired business behaviour.
+
+### Test 7: Invoice not found
+
+```java
+@Test
+void testOriginalDebit_InvoiceNotFound()
+        throws Exception {
+
+    when(responseProcessorUtility.getResponseDTO(
+            REF_NO, rspJson, TXN_TYPE,
+            WORKFLOW_ID, STEP_EX_ID))
+            .thenReturn(responseDTO);
+
+    when(responseDTO.getResType())
+            .thenReturn("OK");
+
+    when(sbiGvfVendorTxnHistoryRepo
+            .findByReferenceNo(REF_NO))
+            .thenReturn(historyEntity);
+
+    when(historyEntity.getReferenceNo())
+            .thenReturn(REF_NO);
+
+    when(vendorTxnInvoiceRepo.findByEchequeNo(REF_NO))
+            .thenReturn(Optional.empty());
+
+    Exception exception = assertThrows(
+            Exception.class,
+            this::execute
+    );
+
+    assertNotNull(exception.getCause());
+
+    verifyNoInteractions(echequeMasterRepo);
+    verifyNoInteractions(sbiIbCreditsRepository);
+    verifyNoInteractions(wacReferenceStatusRepo);
+}
+```
+
+### Test 8: Response processor throws exception
+
+```java
+@Test
+void testOriginalDebit_ResponseUtilityException()
+        throws Exception {
+
+    RuntimeException cause =
+            new RuntimeException("Response processing failed");
+
+    when(responseProcessorUtility.getResponseDTO(
+            REF_NO, rspJson, TXN_TYPE,
+            WORKFLOW_ID, STEP_EX_ID))
+            .thenThrow(cause);
+
+    Exception exception = assertThrows(
+            Exception.class,
+            this::execute
+    );
+
+    assertSame(cause, exception.getCause());
+
+    assertTrue(exception.getMessage()
+            .contains("Response processing failed"));
+
+    verifyNoInteractions(sbiGvfVendorTxnHistoryRepo);
+    verifyNoInteractions(vendorTxnInvoiceRepo);
+}
+```
+
+### Test 9: Save response details throws exception
+
+```java
+@Test
+void testOriginalDebit_SaveResponseException()
+        throws Exception {
+
+    mockInitialData("OK");
+
+    RuntimeException cause =
+            new RuntimeException("Save response failed");
+
+    when(responseProcessorUtility.saveResponseDetails(
+            REF_NO, false, rspJson, responseDTO,
+            WORKFLOW_ID, STEP_EX_ID, TXN_TYPE))
+            .thenThrow(cause);
+
+    Exception exception = assertThrows(
+            Exception.class,
+            this::execute
+    );
+
+    assertSame(cause, exception.getCause());
+
+    verifyNoInteractions(wacReferenceStatusRepo);
+    verifyNoInteractions(wacReferenceDetailsRepo);
+
+    verify(sbiGvfVendorTxnHistoryRepo, never())
+            .save(any());
+}
+```
+
+### Test 10: Workflow status save exception
+
+```java
+@Test
+void testOriginalDebit_WorkflowSaveException()
+        throws Exception {
+
+    mockInitialData("OK");
+    mockSaveResponse(true);
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn("RTGS");
+
+    when(sbiIbCreditsEntity.getCreditReferenceNo())
+            .thenReturn(CREDIT_REF);
+
+    RuntimeException cause =
+            new RuntimeException("Workflow save failed");
+
+    when(wacReferenceStatusRepo.save(any()))
+            .thenThrow(cause);
+
+    Exception exception = assertThrows(
+            Exception.class,
+            this::execute
+    );
+
+    assertSame(cause, exception.getCause());
+
+    verifyNoInteractions(wacReferenceDetailsRepo);
+
+    verify(historyEntity, never())
+            .setStatusCode("Success");
+}
+```
+
+### Test 11: Lowercase successful response
+
+```java
+@Test
+void testOriginalDebit_LowercaseOk()
+        throws Exception {
+
+    mockInitialData("ok");
+    mockSaveResponse(true);
+    mockResponseMapData();
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn("rtgs");
+
+    when(sbiIbCreditsEntity.getCreditReferenceNo())
+            .thenReturn(CREDIT_REF);
+
+    Map<String, String> result = execute();
+
+    assertEquals(
+            EvfsConstant.ORIGINAL_DEBIT_SUCCESS_RESULT,
+            result.get(EvfsConstant.CURRENT_STEP_RESULT)
+    );
+
+    assertEquals(
+            "check_utr_status_enquiry_revamp",
+            getSavedStatus().getStepId()
+    );
+}
+```
+
+These 11 test methods execute 16 test cases, including parameterized cases.
+
+### 3\. ResponseProcessorUtilityTest
+
+For the following method:
+
+```java
+public Boolean saveResponseDetails(
+        String referenceNo,
+        boolean isAlreadyInOverdue,
+        JSONObject rspJson,
+        ResponseDTO responseDTO,
+        String workflowExId,
+        String stepExId,
+        String txnType) throws Exception
+```
+
+### Test scenarios
+
+| TC  | Scenario                        | Expected behaviour                              |
+| --- | ------------------------------- | ----------------------------------------------- |
+| 01  | Transaction status enquiry      | Fetch enquiry transaction legs                  |
+| 02  | Original debit                  | Fetch post-transaction legs                     |
+| 03  | Enquiry legs not found          | Exception path                                  |
+| 04  | Post-transaction legs not found | Exception path                                  |
+| 05  | Response type OK                | Authorization level set to 0                    |
+| 06  | Response type ERR               | Authorization level unchanged                   |
+| 07  | Reconciliation count            | Increment by 1                                  |
+| 08  | E-cheque master update          | Save updated master                             |
+| 09  | Daily transaction generation    | Save daily transaction entity                   |
+| 10  | Successful overdue              | Update net due tracker using reversal reference |
+| 11  | Successful reversal debit       | Update net due tracker using e-cheque number    |
+| 12  | Other transaction types         | Skip net due tracker                            |
+| 13  | Outstanding amount              | Invoke outstanding update                       |
+
+Limitation: The code between the daily transaction save and net due tracker update is missing from the screenshots. The catch block is also incomplete. Therefore, the complete success-flow tests for this method cannot yet be finalized.
+
+### Test class setup
+
+```java
+import org.json.JSONObject;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.time.LocalDateTime;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+@ExtendWith(MockitoExtension.class)
+class ResponseProcessorUtilityTest {
+
+    @Spy
+    @InjectMocks
+    private ResponseProcessorUtility responseProcessorUtility;
+
+    @Mock
+    private SbiTransactionLegsRepository
+            sbiTransactionLegsRepository;
+
+    @Mock
+    private EchequeMasterRepo echequeMasterRepo;
+
+    @Mock
+    private SbicorpEchequeDailyTransRepo
+            sbicorpEchequeDailyTransRepo;
+
+    @Mock
+    private ResponseDTO responseDTO;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryEntity historyEntity;
+
+    @Mock
+    private SbiTransactionLegsEntity transactionLegsEntity;
+
+    @Mock
+    private EchequeMasterEntity echequeMasterEntity;
+
+    @Mock
+    private SbiGvfTransactionReversalEntity reversalEntity;
+
+    private static final String REF_NO = "EC123456";
+
+    private static final String WORKFLOW_ID = "WF001";
+
+    private static final String STEP_EX_ID = "STEP001";
+
+    private final JSONObject rspJson = new JSONObject();
+
+    private Boolean execute(String txnType)
+            throws Exception {
+
+        return responseProcessorUtility.saveResponseDetails(
+                REF_NO,
+                false,
+                rspJson,
+                responseDTO,
+                WORKFLOW_ID,
+                STEP_EX_ID,
+                txnType
+        );
+    }
+
+    // Add the test cases below.
+}
+```
+
+Add any remaining constructor dependencies from your actual `ResponseProcessorUtility` class using `@Mock`.
+
+### Test 1: Transaction status enquiry success
+
+```java
+@Test
+void testSaveResponseDetails_StatusEnquiry()
+        throws Exception {
+
+    String txnType =
+            EvfsConstant.TRANSACTION_STATUS_ENQUIRY;
+
+    SbiTransactionLegsKey key =
+            new SbiTransactionLegsKey(
+                    REF_NO,
+                    "transaction_status_enquiry_revamp"
+            );
+
+    when(sbiTransactionLegsRepository.findById(key))
+            .thenReturn(Optional.of(transactionLegsEntity));
+
+    doReturn(transactionLegsEntity)
+            .when(responseProcessorUtility)
+            .saveSbiTransactionLegsEntityData(
+                    transactionLegsEntity,
+                    rspJson,
+                    responseDTO,
+                    REF_NO,
+                    WORKFLOW_ID,
+                    STEP_EX_ID
+            );
+
+    Boolean result = execute(txnType);
+
+    assertEquals(Boolean.TRUE, result);
+
+    verify(sbiTransactionLegsRepository)
+            .findById(key);
+
+    verify(responseProcessorUtility)
+            .saveSbiTransactionLegsEntityData(
+                    transactionLegsEntity,
+                    rspJson,
+                    responseDTO,
+                    REF_NO,
+                    WORKFLOW_ID,
+                    STEP_EX_ID
+            );
+
+    verifyNoInteractions(echequeMasterRepo);
+    verifyNoInteractions(sbicorpEchequeDailyTransRepo);
+}
+```
+
+This test assumes `saveSbiTransactionLegsEntityData()` is accessible to the test class and can be mocked using a spy. Mockito cannot directly mock a private method.
+
+### Test 2: Transaction legs not found
+
+This parameterized test covers both missing enquiry legs and missing post-transaction legs.
+
+```java
+@ParameterizedTest
+@ValueSource(booleans = {true, false})
+void testSaveResponseDetails_LegsNotFound(
+        boolean isEnquiry) throws Exception {
+
+    String txnType = isEnquiry
+            ? EvfsConstant.TRANSACTION_STATUS_ENQUIRY
+            : EvfsConstant.ORIGINAL_DEBIT;
+
+    String legType = isEnquiry
+            ? "transaction_status_enquiry_revamp"
+            : "post_transaction";
+
+    SbiTransactionLegsKey key =
+            new SbiTransactionLegsKey(
+                    REF_NO, legType
+            );
+
+    when(sbiTransactionLegsRepository.findById(key))
+            .thenReturn(Optional.empty());
+
+    Exception exception = assertThrows(
+            Exception.class,
+            () -> execute(txnType)
+    );
+
+    verify(sbiTransactionLegsRepository)
+            .findById(key);
+
+    verifyNoInteractions(echequeMasterRepo);
+    verifyNoInteractions(sbicorpEchequeDailyTransRepo);
+}
+```
+
+This assumes the incomplete catch block rethrows the exception. If it returns `false` instead, replace `assertThrows()` with `assertFalse(execute(txnType))`.
+
+### Test 3: E-cheque master field updates
+
+This tests both `OK` and `ERR` responses. The master save deliberately throws an exception to isolate the visible field-mapping logic without depending on the missing remainder of the method.
+
+```java
+@ParameterizedTest
+@ValueSource(strings = {"OK", "ERR"})
+void testSaveResponseDetails_MasterUpdate(String resType)
+        throws Exception {
+
+    SbiTransactionLegsKey key =
+            new SbiTransactionLegsKey(
+                    REF_NO,
+                    "post_transaction"
+            );
+
+    when(sbiTransactionLegsRepository.findById(key))
+            .thenReturn(Optional.of(transactionLegsEntity));
+
+    doReturn(transactionLegsEntity)
+            .when(responseProcessorUtility)
+            .saveSbiTransactionLegsEntityData(
+                    transactionLegsEntity,
+                    rspJson,
+                    responseDTO,
+                    REF_NO,
+                    WORKFLOW_ID,
+                    STEP_EX_ID
+            );
+
+    when(responseDTO.getEchequeMaster())
+            .thenReturn(echequeMasterEntity);
+
+    when(echequeMasterEntity.getRecoProcessedCount())
+            .thenReturn(2);
+
+    when(responseDTO.getResType())
+            .thenReturn(resType);
+
+    when(responseDTO.getTxnStatus())
+            .thenReturn("00");
+
+    when(echequeMasterRepo.save(echequeMasterEntity))
+            .thenThrow(new RuntimeException("Master save failed"));
+
+    assertThrows(
+            Exception.class,
+            () -> execute(EvfsConstant.ORIGINAL_DEBIT)
+    );
+
+    verify(echequeMasterEntity)
+            .setRecoProcessedCount(3);
+
+    verify(echequeMasterEntity)
+            .setRecoGeneratedTime(any(LocalDateTime.class));
+
+    verify(echequeMasterEntity)
+            .setDebitStatus("00");
+
+    verify(echequeMasterEntity)
+            .setStatusDescription(null);
+
+    verify(echequeMasterEntity)
+            .setCorpRefNo(null);
+
+    verify(echequeMasterEntity)
+            .setLastModTime(any(LocalDateTime.class));
+
+    if ("OK".equalsIgnoreCase(resType)) {
+
+        verify(echequeMasterEntity)
+                .setCurrentAuthLevel(0);
+
+    } else {
+
+        verify(echequeMasterEntity, never())
+                .setCurrentAuthLevel(anyInt());
+    }
+
+    verify(echequeMasterRepo)
+            .save(echequeMasterEntity);
+
+    verifyNoInteractions(sbicorpEchequeDailyTransRepo);
+}
+```
+
+As with the previous tests, this assumes the catch block propagates the exception and the internal save helper is mockable.
+
+### 4\. Potential issues in your production code
+
+### Issue 1: Null check inside the catch block
+
+In `TaskExecutionService`:
+
+```java
+String STEP_RESULT = null;
+
+catch (Exception e) {
+
+    if (!EvfsConstant.RECOVERY_RESULT_LIST
+            .contains(STEP_RESULT)) {
+
+        STEP_RESULT = EvfsConstant.RECOVERY_RESULT;
+    }
+
+    throw new Exception(..., e);
+}
+```
+
+If `RECOVERY_RESULT_LIST` was created using `List.of()`, calling `contains(null)` can throw another `NullPointerException`, masking the original exception.
+
+Safer implementation:
+
+```java
+if (STEP_RESULT == null
+        || !EvfsConstant.RECOVERY_RESULT_LIST
+                .contains(STEP_RESULT)) {
+
+    STEP_RESULT = EvfsConstant.RECOVERY_RESULT;
+}
+```
+
+### Issue 2: Null response type validation
+
+Instead of:
+
+```java
+resType.equalsIgnoreCase("OK")
+```
+
+Use:
+
+```java
+"OK".equalsIgnoreCase(resType)
+```
+
+This prevents an unnecessary `NullPointerException`.
+
+### Issue 3: Transaction history marked successful when response save fails
+
+Currently:
+
+```java
+if (isDataSaved) {
+    // Generate next workflow.
+}
+
+historyEntity.setStatusCode(status);
+
+sbiGvfVendorTxnHistoryRepo.save(historyEntity);
+```
+
+Even when `isDataSaved` is false, transaction history may be marked successful. Verify whether this is intended.
+
+### 5\. Test coverage summary
+
+TaskExecutionService
+
+12 test methods
+
+### 12
+
+OriginalDebitDetailsReaderServiceImpl
+
+11 test methods
+
+### 16
+
+ResponseProcessorUtility
+
+3 test methods — conditional on missing code
+
+### 5
+
+Total test cases
+
+### 33
+
+Execute the test classes using:
+
+```bash
+mvn test -Dtest=TaskExecutionServiceTest,OriginalDebitDetailsReaderServiceImplTest,ResponseProcessorUtilityTest
+```
+
+The tests are based on your screenshots and have not been compiled against your project. Some dependency class names and getter return types are inferred.
+
+For complete `ResponseProcessorUtility` coverage, share the remaining code after line 279, the complete catch block, and the `saveSbiTransactionLegsEntityData()`, `updateNetDueTracker()` and `updateOutStanding()` methods.
