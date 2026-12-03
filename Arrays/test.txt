@@ -1,590 +1,787 @@
-Worked for 1m 9s
+Worked for 1m 33s
 
-Your `FetchTxnData` class is a Spring Boot service that fetches data from eight repositories and converts repository exceptions into `InterestEchequeGenerationException`.
-
-Use JUnit 5 + Mockito for unit testing. You do not need `@SpringBootTest`, an actual database connection or a running Spring application.
-
-For each method, we should cover three scenarios:
-
-* Success: Repository returns an entity.
-
-* Null response: Repository returns `null`.
-
-* Exception: Repository throws an exception, and the service throws `InterestEchequeGenerationException`.
-
-### 1\. Maven dependency
-
-If this dependency is already present, you do not need to add anything else.
-
-```xml
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-test</artifactId>
-    <scope>test</scope>
-</dependency>
-```
-
-### 2\. FetchTxnDataTest.java
-
-Add the imports for your project's repository classes, entities and custom exception using your IDE.
+Below are JUnit 5 and Mockito unit test cases for your `InterestEchequeGenerate` class, specifically the method:
 
 ```java
+public String interestEchequeProcessor(String referenceNo)
+```
+
+Since this method has multiple dependencies, database operations and business validations, we will use:
+
+* `@Mock` — to mock dependencies.
+
+* `@InjectMocks` — to inject mocked dependencies.
+
+* `@Spy` — to mock the internal `setAccountDetails()` method.
+
+* `ArgumentCaptor` — to validate generated transaction details.
+
+* `ReflectionTestUtils` — to initialize `@Value` properties.
+
+* `verify()` — to validate database-save and update calls.
+
+### 1\. Test scenarios
+
+| Test case | Scenario                          | Expected result                           |
+| --------- | --------------------------------- | ----------------------------------------- |
+| TC01      | Valid reference number            | success                                   |
+| TC02      | Reference number contains CET     | success                                   |
+| TC03      | Child status is PENDING           | Continue processing                       |
+| TC04      | Child status is null              | recovery                                  |
+| TC05      | Child status is PROCESSED         | recovery                                  |
+| TC06      | Child status is lowercase pending | success                                   |
+| TC07      | Vendor code available in history  | Use history vendor code                   |
+| TC08      | Vendor code missing in history    | Use invoice vendor code                   |
+| TC09      | recoGeneratedTime is null         | Use current date and time                 |
+| TC10      | Interest amount calculation       | Correct calculated amount                 |
+| TC11      | Sequence generation               | Correct transaction reference numbers     |
+| TC12      | Successful transaction            | Verify all six save operations            |
+| TC13      | Successful transaction            | Update original child status to PROCESSED |
+| TC14      | Data-fetching exception           | recovery                                  |
+| TC15      | Database-save exception           | recovery                                  |
+| TC16      | Reference number is null          | recovery                                  |
+
+### 2\. Test class setup
+
+Place this test class in the appropriate package under `src/test/java`.
+
+```java
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.HashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 @ExtendWith(MockitoExtension.class)
-class FetchTxnDataTest {
+class InterestEchequeGenerateTest {
 
     @Mock
-    private VendorTxnInvoiceRepo vendorTxnInvoiceRepo;
-
-    @Mock
-    private EchequeMasterRepo echequeMasterRepo;
-
-    @Mock
-    private SbiGvfTxnParamDetailsRepo sbiGvfTxnParamDetailsRepo;
-
-    @Mock
-    private SbiGvfVendorTxnHistoryRepo sbiGvfVendorTxnHistoryRepo;
-
-    @Mock
-    private SbiGvfParamDetailsRepo sbiGvfParamDetailsRepo;
-
-    @Mock
-    private IMMasterRepo imMasterRepo;
-
-    @Mock
-    private VendorDetailsRepo vendorDetailsRepo;
-
-    @Mock
-    private ProductRelationshipEntityRepo productRelationshipEntityRepo;
-
-    @InjectMocks
     private FetchTxnData fetchTxnData;
 
+    @Mock
+    private AccountDetailsUtil accountDetailsUtil;
+
+    @Mock
+    private SaveTxnDetails saveTxnDetails;
+
+    @Mock
+    private InterestCalDataUtil interestCalDataUtil;
+
+    @Mock
+    private ScfRateCardMasterRepository scfRateCardMasterRepository;
+
+    @Mock
+    private SequenceService sequenceService;
+
+    @Mock
+    private TxnChannelIdConfigMasterRepository
+            txnChannelIdConfigMasterRepository;
+
+    @Mock
+    private ScfConfigConstantRepository
+            scfConfigConstantRepository;
+
+    @Spy
+    @InjectMocks
+    private InterestEchequeGenerate interestEchequeGenerate;
+
+    @Mock
+    private VendorTxnInvoiceEntity invoiceEntity;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryEntity historyEntity;
+
+    @Mock
+    private EchequeMasterEntity echequeMasterEntity;
+
+    @Mock
+    private IMMasterEntity imMasterEntity;
+
+    @Mock
+    private VendorDetails vendorDetails;
+
+    @Mock
+    private SbiGvfTxnParamDetailsEntity txnParamEntity;
+
+    @Mock
+    private SbiGvfParamDetailsEntity paramEntity;
+
+    @Mock
+    private EchequeMasterEntity generatedEchequeEntity;
+
+    @Mock
+    private SbiTransactionEntity transactionEntity;
+
+    private static final String REF_NO = "EC123456";
     private static final String IM_CODE = "IM001";
-    private static final String ECHEQUE_NO = "ECH001";
-    private static final Long VENDOR_CODE = 1001L;
-    private static final String GVF_IM_CODE_LIST = "IM001,IM002";
+    private static final Long VENDOR_CODE = 123L;
 
-    // =========================================
-    // 1. getIMMasterEntity
-    // =========================================
+    @BeforeEach
+    void setUp() {
 
-    @Test
-    void getIMMasterEntity_success() throws Exception {
+        ReflectionTestUtils.setField(
+                interestEchequeGenerate,
+                "echequeInitial",
+                "INT"
+        );
 
-        IMMasterEntity expected = mock(IMMasterEntity.class);
-
-        when(imMasterRepo.getImByGvfImCode(IM_CODE))
-                .thenReturn(expected);
-
-        IMMasterEntity actual =
-                fetchTxnData.getIMMasterEntity(IM_CODE);
-
-        assertSame(expected, actual);
-
-        verify(imMasterRepo, times(1))
-                .getImByGvfImCode(IM_CODE);
-    }
-
-    @Test
-    void getIMMasterEntity_nullResponse() throws Exception {
-
-        when(imMasterRepo.getImByGvfImCode(IM_CODE))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData.getIMMasterEntity(IM_CODE));
-    }
-
-    @Test
-    void getIMMasterEntity_exception() {
-
-        when(imMasterRepo.getImByGvfImCode(IM_CODE))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData.getIMMasterEntity(IM_CODE)
+        ReflectionTestUtils.setField(
+                interestEchequeGenerate,
+                "module",
+                "EVFS"
         );
     }
 
-    // =========================================
-    // 2. getVendorDetails
-    // =========================================
-
-    @Test
-    void getVendorDetails_success() throws Exception {
-
-        VendorDetails expected = mock(VendorDetails.class);
-
-        when(vendorDetailsRepo.getVendorByImCodeAndVendorCode(
-                IM_CODE, VENDOR_CODE))
-                .thenReturn(expected);
-
-        VendorDetails actual =
-                fetchTxnData.getVendorDetails(
-                        IM_CODE, VENDOR_CODE);
-
-        assertSame(expected, actual);
-
-        verify(vendorDetailsRepo, times(1))
-                .getVendorByImCodeAndVendorCode(
-                        IM_CODE, VENDOR_CODE);
-    }
-
-    @Test
-    void getVendorDetails_nullResponse() throws Exception {
-
-        when(vendorDetailsRepo.getVendorByImCodeAndVendorCode(
-                IM_CODE, VENDOR_CODE))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData.getVendorDetails(
-                IM_CODE, VENDOR_CODE));
-    }
-
-    @Test
-    void getVendorDetails_exception() {
-
-        when(vendorDetailsRepo.getVendorByImCodeAndVendorCode(
-                IM_CODE, VENDOR_CODE))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData.getVendorDetails(
-                        IM_CODE, VENDOR_CODE)
-        );
-    }
-
-    // =========================================
-    // 3. getVendorTxnInvoiceEntity
-    // =========================================
-
-    @Test
-    void getVendorTxnInvoiceEntity_success() throws Exception {
-
-        VendorTxnInvoiceEntity expected =
-                mock(VendorTxnInvoiceEntity.class);
-
-        when(vendorTxnInvoiceRepo.findByEchequeNo(ECHEQUE_NO))
-                .thenReturn(expected);
-
-        VendorTxnInvoiceEntity actual =
-                fetchTxnData.getVendorTxnInvoiceEntity(
-                        ECHEQUE_NO);
-
-        assertSame(expected, actual);
-
-        verify(vendorTxnInvoiceRepo, times(1))
-                .findByEchequeNo(ECHEQUE_NO);
-    }
-
-    @Test
-    void getVendorTxnInvoiceEntity_nullResponse()
-            throws Exception {
-
-        when(vendorTxnInvoiceRepo.findByEchequeNo(ECHEQUE_NO))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData
-                .getVendorTxnInvoiceEntity(ECHEQUE_NO));
-    }
-
-    @Test
-    void getVendorTxnInvoiceEntity_exception() {
-
-        when(vendorTxnInvoiceRepo.findByEchequeNo(ECHEQUE_NO))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData
-                        .getVendorTxnInvoiceEntity(ECHEQUE_NO)
-        );
-    }
-
-    // =========================================
-    // 4. getVendorTxnInvoiceEntityByRefNo
-    // =========================================
-
-    @Test
-    void getVendorTxnInvoiceEntityByRefNo_success()
-            throws Exception {
-
-        VendorTxnInvoiceEntity expected =
-                mock(VendorTxnInvoiceEntity.class);
-
-        when(vendorTxnInvoiceRepo
-                .findByReferenceNumber(ECHEQUE_NO))
-                .thenReturn(expected);
-
-        VendorTxnInvoiceEntity actual =
-                fetchTxnData
-                        .getVendorTxnInvoiceEntityByRefNo(
-                                ECHEQUE_NO);
-
-        assertSame(expected, actual);
-
-        verify(vendorTxnInvoiceRepo, times(1))
-                .findByReferenceNumber(ECHEQUE_NO);
-    }
-
-    @Test
-    void getVendorTxnInvoiceEntityByRefNo_nullResponse()
-            throws Exception {
-
-        when(vendorTxnInvoiceRepo
-                .findByReferenceNumber(ECHEQUE_NO))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData
-                .getVendorTxnInvoiceEntityByRefNo(ECHEQUE_NO));
-    }
-
-    @Test
-    void getVendorTxnInvoiceEntityByRefNo_exception() {
-
-        when(vendorTxnInvoiceRepo
-                .findByReferenceNumber(ECHEQUE_NO))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData
-                        .getVendorTxnInvoiceEntityByRefNo(
-                                ECHEQUE_NO)
-        );
-    }
-
-    // =========================================
-    // 5. getSbiGvfParamDetailsEntity
-    // =========================================
-
-    @Test
-    void getSbiGvfParamDetailsEntity_success()
-            throws Exception {
-
-        SbiGvfParamDetailsEntity expected =
-                mock(SbiGvfParamDetailsEntity.class);
-
-        when(sbiGvfParamDetailsRepo
-                .getSbiGvfParamDetailsEntity(IM_CODE))
-                .thenReturn(expected);
-
-        SbiGvfParamDetailsEntity actual =
-                fetchTxnData
-                        .getSbiGvfParamDetailsEntity(IM_CODE);
-
-        assertSame(expected, actual);
-
-        verify(sbiGvfParamDetailsRepo, times(1))
-                .getSbiGvfParamDetailsEntity(IM_CODE);
-    }
-
-    @Test
-    void getSbiGvfParamDetailsEntity_nullResponse()
-            throws Exception {
-
-        when(sbiGvfParamDetailsRepo
-                .getSbiGvfParamDetailsEntity(IM_CODE))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData
-                .getSbiGvfParamDetailsEntity(IM_CODE));
-    }
-
-    @Test
-    void getSbiGvfParamDetailsEntity_exception() {
-
-        when(sbiGvfParamDetailsRepo
-                .getSbiGvfParamDetailsEntity(IM_CODE))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData
-                        .getSbiGvfParamDetailsEntity(IM_CODE)
-        );
-    }
-
-    // =========================================
-    // 6. getEchequeMasterEntity
-    // =========================================
-
-    @Test
-    void getEchequeMasterEntity_success() throws Exception {
-
-        EchequeMasterEntity expected =
-                mock(EchequeMasterEntity.class);
-
-        when(echequeMasterRepo.findByEchequeNo(ECHEQUE_NO))
-                .thenReturn(expected);
-
-        EchequeMasterEntity actual =
-                fetchTxnData
-                        .getEchequeMasterEntity(ECHEQUE_NO);
-
-        assertSame(expected, actual);
-
-        verify(echequeMasterRepo, times(1))
-                .findByEchequeNo(ECHEQUE_NO);
-    }
-
-    @Test
-    void getEchequeMasterEntity_nullResponse()
-            throws Exception {
-
-        when(echequeMasterRepo.findByEchequeNo(ECHEQUE_NO))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData
-                .getEchequeMasterEntity(ECHEQUE_NO));
-    }
-
-    @Test
-    void getEchequeMasterEntity_exception() {
-
-        when(echequeMasterRepo.findByEchequeNo(ECHEQUE_NO))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData
-                        .getEchequeMasterEntity(ECHEQUE_NO)
-        );
-    }
-
-    // =========================================
-    // 7. getsbiGvfTxnParamDetailsRepo
-    // =========================================
-
-    @Test
-    void getsbiGvfTxnParamDetailsRepo_success()
-            throws Exception {
-
-        SbiGvfTxnParamDetailsEntity expected =
-                mock(SbiGvfTxnParamDetailsEntity.class);
-
-        when(sbiGvfTxnParamDetailsRepo
-                .findByReferenceNo(ECHEQUE_NO))
-                .thenReturn(expected);
-
-        SbiGvfTxnParamDetailsEntity actual =
-                fetchTxnData
-                        .getsbiGvfTxnParamDetailsRepo(
-                                ECHEQUE_NO);
-
-        assertSame(expected, actual);
-
-        verify(sbiGvfTxnParamDetailsRepo, times(1))
-                .findByReferenceNo(ECHEQUE_NO);
-    }
-
-    @Test
-    void getsbiGvfTxnParamDetailsRepo_nullResponse()
-            throws Exception {
-
-        when(sbiGvfTxnParamDetailsRepo
-                .findByReferenceNo(ECHEQUE_NO))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData
-                .getsbiGvfTxnParamDetailsRepo(ECHEQUE_NO));
-    }
-
-    @Test
-    void getsbiGvfTxnParamDetailsRepo_exception() {
-
-        when(sbiGvfTxnParamDetailsRepo
-                .findByReferenceNo(ECHEQUE_NO))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData
-                        .getsbiGvfTxnParamDetailsRepo(
-                                ECHEQUE_NO)
-        );
-    }
-
-    // =========================================
-    // 8. getRefNo
-    // =========================================
-
-    @Test
-    void getRefNo_success() throws Exception {
-
-        ProductRelationshipEntity expected =
-                mock(ProductRelationshipEntity.class);
-
-        when(productRelationshipEntityRepo
-                .getRefNo(VENDOR_CODE, GVF_IM_CODE_LIST))
-                .thenReturn(expected);
-
-        ProductRelationshipEntity actual =
-                fetchTxnData.getRefNo(
-                        VENDOR_CODE, GVF_IM_CODE_LIST);
-
-        assertSame(expected, actual);
-
-        verify(productRelationshipEntityRepo, times(1))
-                .getRefNo(VENDOR_CODE, GVF_IM_CODE_LIST);
-    }
-
-    @Test
-    void getRefNo_nullResponse() throws Exception {
-
-        when(productRelationshipEntityRepo
-                .getRefNo(VENDOR_CODE, GVF_IM_CODE_LIST))
-                .thenReturn(null);
-
-        assertNull(fetchTxnData.getRefNo(
-                VENDOR_CODE, GVF_IM_CODE_LIST));
-    }
-
-    @Test
-    void getRefNo_exception() {
-
-        when(productRelationshipEntityRepo
-                .getRefNo(VENDOR_CODE, GVF_IM_CODE_LIST))
-                .thenThrow(new RuntimeException("DB Error"));
-
-        assertThrows(
-                InterestEchequeGenerationException.class,
-                () -> fetchTxnData.getRefNo(
-                        VENDOR_CODE, GVF_IM_CODE_LIST)
-        );
-    }
+    // Add the following helper methods
+    // and test cases here.
 }
 ```
 
-### 3\. getSbiGvfVendorTxnHistoryEntity test cases
+Add your project's entity, repository, service and constant imports as required.
 
-The screenshots do not show the complete implementation between lines 153 and 179. For the following three test cases, I have assumed that the repository method is `findByEchequeNo()` and the service returns a single entity. Adjust these if your actual implementation differs.
+### 3\. Common mocking methods
 
-Add these methods inside the above test class.
+Instead of repeating the same mocking code in every test case, create reusable private methods inside the test class.
+
+### Mock reference number and history
 
 ```java
-@Test
-void getSbiGvfVendorTxnHistoryEntity_success()
-        throws Exception {
+private void mockInitialData(String childStatus) {
 
-    SbiGvfVendorTxnHistoryEntity expected =
-            mock(SbiGvfVendorTxnHistoryEntity.class);
+    when(fetchTxnData.getVendorTxnInvoiceEntity(REF_NO))
+            .thenReturn(invoiceEntity);
 
-    when(sbiGvfVendorTxnHistoryRepo
-            .findByEchequeNo(ECHEQUE_NO))
-            .thenReturn(expected);
+    when(fetchTxnData.getSbiGvfVendorTxnHistoryEntity(REF_NO))
+            .thenReturn(historyEntity);
 
-    SbiGvfVendorTxnHistoryEntity actual =
-            fetchTxnData.getSbiGvfVendorTxnHistoryEntity(
-                    ECHEQUE_NO);
-
-    assertSame(expected, actual);
-
-    verify(sbiGvfVendorTxnHistoryRepo, times(1))
-            .findByEchequeNo(ECHEQUE_NO);
+    when(historyEntity.getChildStatus())
+            .thenReturn(childStatus);
 }
+```
 
-@Test
-void getSbiGvfVendorTxnHistoryEntity_nullResponse()
-        throws Exception {
+### Mock successful interest-processing flow
 
-    when(sbiGvfVendorTxnHistoryRepo
-            .findByEchequeNo(ECHEQUE_NO))
-            .thenReturn(null);
+```java
+private void mockProcessingData(
+        String historyVendorCode,
+        LocalDateTime recoGeneratedTime,
+        LocalDate reversalDate) {
 
-    assertNull(fetchTxnData
-            .getSbiGvfVendorTxnHistoryEntity(ECHEQUE_NO));
+    when(fetchTxnData.getEchequeMasterEntity(REF_NO))
+            .thenReturn(echequeMasterEntity);
+
+    when(historyEntity.getIndmCode())
+            .thenReturn(IM_CODE);
+
+    when(historyEntity.getVendorcode())
+            .thenReturn(historyVendorCode);
+
+    if (historyVendorCode == null) {
+        when(invoiceEntity.getVndrCode())
+                .thenReturn(VENDOR_CODE);
+    }
+
+    when(sequenceService.getEchequeSequence("INT"))
+            .thenReturn("00001");
+
+    when(sequenceService.getOid())
+            .thenReturn(100L);
+
+    when(fetchTxnData.getIMMasterEntity(IM_CODE))
+            .thenReturn(imMasterEntity);
+
+    when(accountDetailsUtil.getMapOfGvfIMAccDetails(any()))
+            .thenReturn(new HashMap<>());
+
+    when(fetchTxnData.getVendorDetails(IM_CODE, VENDOR_CODE))
+            .thenReturn(vendorDetails);
+
+    when(accountDetailsUtil.getMapOfVendorAccountDetailsEntity(any()))
+            .thenReturn(new HashMap<>());
+
+    var rateCardMap =
+            new HashMap<String, ScfRateCardMasterEntity>();
+
+    when(scfRateCardMasterRepository.getMapOfScfRateCardMasterEntity())
+            .thenReturn(rateCardMap);
+
+    when(fetchTxnData.getsbiGvfTxnParamDetailsRepo(REF_NO))
+            .thenReturn(txnParamEntity);
+
+    when(fetchTxnData.getSbiGvfParamDetailsEntity(IM_CODE))
+            .thenReturn(paramEntity);
+
+    when(echequeMasterEntity.getRecoGeneratedTime())
+            .thenReturn(recoGeneratedTime);
+
+    when(interestCalDataUtil.getReversalDate(
+            historyEntity,
+            echequeMasterEntity,
+            txnParamEntity,
+            invoiceEntity))
+            .thenReturn(reversalDate);
+
+    when(interestCalDataUtil.getInterestRate(
+            txnParamEntity, rateCardMap))
+            .thenReturn(10.0);
+
+    when(invoiceEntity.getInvcAmnt())
+            .thenReturn(100000.0);
+
+    doAnswer(invocation -> invocation.getArgument(0))
+            .when(interestEchequeGenerate)
+            .setAccountDetails(
+                    any(), any(), any(),
+                    any(), any(), any(),
+                    any(), any(), any()
+            );
 }
+```
 
-@Test
-void getSbiGvfVendorTxnHistoryEntity_exception() {
+### Mock standard success data
 
-    when(sbiGvfVendorTxnHistoryRepo
-            .findByEchequeNo(ECHEQUE_NO))
-            .thenThrow(new RuntimeException("DB Error"));
+```java
+private void mockSuccessFlow() {
 
-    assertThrows(
-            InterestEchequeGenerationException.class,
-            () -> fetchTxnData
-                    .getSbiGvfVendorTxnHistoryEntity(
-                            ECHEQUE_NO)
+    mockInitialData(InterestRequestConstant.PENDING);
+
+    mockProcessingData(
+            "123",
+            LocalDateTime.of(2025, 1, 1, 10, 0),
+            LocalDate.of(2026, 1, 1)
     );
 }
 ```
 
-### 4\. Test coverage
+The above test data produces:
 
-### 27 test cases
+| Parameter         | Value     |
+| ----------------- | --------- |
+| Invoice amount    | ₹1,00,000 |
+| Interest rate     | 10%       |
+| Tenor             | 365 days  |
+| Expected interest | ₹10,000   |
 
-Across 9 identified service methods
+### 4\. Actual test cases
 
-Success
+### Test 1: Successful interest e-cheque generation
 
-9
-
-Null
-
-9
-
-Exception
-
-9
-
-| Method                           | Success | Null | Exception |
-| -------------------------------- | ------- | ---- | --------- |
-| getIMMasterEntity                | ✓       | ✓    | ✓         |
-| getVendorDetails                 | ✓       | ✓    | ✓         |
-| getVendorTxnInvoiceEntity        | ✓       | ✓    | ✓         |
-| getVendorTxnInvoiceEntityByRefNo | ✓       | ✓    | ✓         |
-| getSbiGvfParamDetailsEntity      | ✓       | ✓    | ✓         |
-| getEchequeMasterEntity           | ✓       | ✓    | ✓         |
-| getsbiGvfTxnParamDetailsRepo     | ✓       | ✓    | ✓         |
-| getRefNo                         | ✓       | ✓    | ✓         |
-| getSbiGvfVendorTxnHistoryEntity* | ✓       | ✓    | ✓         |
-
-History method tests require signature verification.
-
-These tests should provide close to 100% line coverage for the identified methods, including their `try` and `catch` blocks. Actual coverage needs to be verified using JaCoCo; I have not compiled or executed the tests against your project.
-
-### 5\. Small improvements in your existing service
-
-I also noticed two things in your screenshots that you can improve.
-
-Remove redundant `@Autowired` annotations.
-
-Since you already have constructor injection with a single constructor, you do not need `@Autowired` on every repository.
+Covers the complete successful flow, interest calculation, sequence generation and all database operations.
 
 ```java
-private final VendorTxnInvoiceRepo vendorTxnInvoiceRepo;
+@Test
+void testInterestEchequeProcessor_Success() {
+
+    mockSuccessFlow();
+
+    when(saveTxnDetails.echequeMasterSave(any()))
+            .thenReturn(generatedEchequeEntity);
+
+    when(saveTxnDetails.sbiTransactionEntitySave(any()))
+            .thenReturn(transactionEntity);
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+
+    ArgumentCaptor<CurrentTxnDetails> captor =
+            ArgumentCaptor.forClass(CurrentTxnDetails.class);
+
+    verify(saveTxnDetails)
+            .echequeMasterSave(captor.capture());
+
+    CurrentTxnDetails details = captor.getValue();
+
+    assertEquals(10000.0, details.getAmount(), 0.001);
+    assertEquals("INT00001", details.getRefNo());
+    assertEquals("SM00001", details.getCoreEchequeNo());
+    assertEquals(Long.valueOf(100L), details.getOid());
+    assertEquals("Y", details.getDebit());
+
+    // Verify all save operations
+
+    verify(saveTxnDetails)
+            .sbiIbStatusEntitySave(generatedEchequeEntity);
+
+    verify(saveTxnDetails)
+            .sbiCorpEchequeSupplierParamEntitySave(
+                    eq(historyEntity.getOriginalParent()),
+                    eq("INT00001"),
+                    same(details));
+
+    verify(saveTxnDetails)
+            .sbiTransactionEntitySave(details);
+
+    verify(saveTxnDetails)
+            .sbiIbCreditsEntitySave(transactionEntity, details);
+
+    verify(saveTxnDetails)
+            .sbiGvfVendorTxnHistoryEntitySave(details);
+
+    // Verify original transaction updates
+
+    verify(echequeMasterEntity).setCurrentAuthLevel(1);
+
+    verify(saveTxnDetails)
+            .echequeMasterSaveOrUpdate(echequeMasterEntity);
+
+    verify(historyEntity)
+            .setChildStatus(InterestRequestConstant.PROCESSED);
+
+    verify(historyEntity)
+            .setInterestAmount("10000.0");
+
+    verify(saveTxnDetails)
+            .sbiGvfVendorTxnHistoryEntitySaveOrUpdate(historyEntity);
+}
 ```
 
-`@InjectMocks` will automatically inject the mocked repositories through your constructor.
+### Test 2: Reference number contains CET
 
-Improve exception logging.
-
-Instead of:
+Covers the following condition:
 
 ```java
-e.printStackTrace();
-
-log.info("Exception : " + e.getStackTrace());
+if (referenceNo.contains("CET")) {
+    // Fetch by reference number
+} else {
+    // Fetch by echeque number
+}
 ```
-
-Use:
 
 ```java
-log.error("Exception while fetching transaction data", e);
+@Test
+void testInterestEchequeProcessor_CETReference() {
+
+    String cetReference = "CET123456";
+
+    when(fetchTxnData.getVendorTxnInvoiceEntityByRefNo(cetReference))
+            .thenReturn(invoiceEntity);
+
+    when(invoiceEntity.getEchequeNo())
+            .thenReturn(REF_NO);
+
+    when(fetchTxnData.getSbiGvfVendorTxnHistoryEntity(REF_NO))
+            .thenReturn(historyEntity);
+
+    when(historyEntity.getChildStatus())
+            .thenReturn(InterestRequestConstant.PENDING);
+
+    mockProcessingData(
+            "123",
+            LocalDateTime.of(2025, 1, 1, 10, 0),
+            LocalDate.of(2026, 1, 1)
+    );
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(cetReference);
+
+    assertEquals("success", result);
+
+    verify(fetchTxnData)
+            .getVendorTxnInvoiceEntityByRefNo(cetReference);
+
+    verify(fetchTxnData)
+            .getSbiGvfVendorTxnHistoryEntity(REF_NO);
+
+    verify(fetchTxnData, never())
+            .getVendorTxnInvoiceEntity(anyString());
+}
 ```
 
-This correctly logs the exception message and complete stack trace without duplicate logging. Also, avoid logging entire banking entities if they contain confidential customer or financial information.
+### Test 3: Invalid child status
+
+Instead of writing separate test methods for every invalid status, use a parameterized test.
+
+```java
+@ParameterizedTest
+@NullAndEmptySource
+@ValueSource(strings = {
+        "PROCESSED",
+        "FAILED",
+        "REJECTED",
+        "SUCCESS"
+})
+void testInterestEchequeProcessor_InvalidChildStatus(
+        String childStatus) {
+
+    mockInitialData(childStatus);
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("recovery", result);
+
+    verifyNoInteractions(sequenceService);
+
+    verifyNoInteractions(saveTxnDetails);
+
+    verify(fetchTxnData, never())
+            .getEchequeMasterEntity(anyString());
+}
+```
+
+This single method executes six test cases, covering both sides of the following condition:
+
+```java
+if (historyEntity.getChildStatus() == null
+        || !historyEntity.getChildStatus()
+                .equalsIgnoreCase(
+                        InterestRequestConstant.PENDING)) {
+
+    throw new InterestEchequeGenerationException(...);
+}
+```
+
+### Test 4: Child status is lowercase pending
+
+Validates `equalsIgnoreCase()` behaviour.
+
+```java
+@Test
+void testInterestEchequeProcessor_LowercasePending() {
+
+    mockInitialData("pending");
+
+    mockProcessingData(
+            "123",
+            LocalDateTime.of(2025, 1, 1, 10, 0),
+            LocalDate.of(2026, 1, 1)
+    );
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+}
+```
+
+### Test 5: Vendor code available in transaction history
+
+```java
+@Test
+void testInterestEchequeProcessor_VendorCodeFromHistory() {
+
+    mockSuccessFlow();
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+
+    verify(fetchTxnData)
+            .getVendorDetails(IM_CODE, VENDOR_CODE);
+
+    verify(invoiceEntity, never())
+            .getVndrCode();
+}
+```
+
+### Test 6: Vendor code is null in transaction history
+
+Covers the alternative branch of the ternary operator.
+
+```java
+@Test
+void testInterestEchequeProcessor_VendorCodeFromInvoice() {
+
+    mockInitialData(InterestRequestConstant.PENDING);
+
+    mockProcessingData(
+            null,
+            LocalDateTime.of(2025, 1, 1, 10, 0),
+            LocalDate.of(2026, 1, 1)
+    );
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+
+    verify(invoiceEntity).getVndrCode();
+
+    verify(fetchTxnData)
+            .getVendorDetails(IM_CODE, VENDOR_CODE);
+}
+```
+
+### Test 7: Reco generated time is null
+
+Covers the following condition:
+
+```java
+if (recoGeneratedTime == null) {
+    recoGeneratedTime = LocalDateTime.now();
+}
+```
+
+```java
+@Test
+void testInterestEchequeProcessor_NullRecoGeneratedTime() {
+
+    mockInitialData(InterestRequestConstant.PENDING);
+
+    LocalDate reversalDate = LocalDate.now().plusDays(365);
+
+    mockProcessingData(
+            "123",
+            null,
+            reversalDate
+    );
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+
+    ArgumentCaptor<CurrentTxnDetails> captor =
+            ArgumentCaptor.forClass(CurrentTxnDetails.class);
+
+    verify(saveTxnDetails)
+            .echequeMasterSave(captor.capture());
+
+    assertEquals(
+            10000.0,
+            captor.getValue().getAmount(),
+            0.001
+    );
+}
+```
+
+### Test 8: Interest calculation for 30 days
+
+Your existing formula is:
+
+Interest=\\frac{Principal\\times Rate\\times Tenor}{100\\times365}
+
+For ₹1,00,000 at 10% interest for 30 days, the expected amount is approximately ₹821.917808.
+
+```java
+@Test
+void testInterestEchequeProcessor_ThirtyDaysInterest() {
+
+    mockInitialData(InterestRequestConstant.PENDING);
+
+    mockProcessingData(
+            "123",
+            LocalDateTime.of(2025, 1, 1, 10, 0),
+            LocalDate.of(2025, 1, 31)
+    );
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+
+    ArgumentCaptor<CurrentTxnDetails> captor =
+            ArgumentCaptor.forClass(CurrentTxnDetails.class);
+
+    verify(saveTxnDetails)
+            .echequeMasterSave(captor.capture());
+
+    assertEquals(
+            821.917808,
+            captor.getValue().getAmount(),
+            0.001
+    );
+}
+```
+
+### Test 9: Zero-day interest calculation
+
+```java
+@Test
+void testInterestEchequeProcessor_ZeroTenor() {
+
+    mockInitialData(InterestRequestConstant.PENDING);
+
+    mockProcessingData(
+            "123",
+            LocalDateTime.of(2025, 1, 1, 10, 0),
+            LocalDate.of(2025, 1, 1)
+    );
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("success", result);
+
+    ArgumentCaptor<CurrentTxnDetails> captor =
+            ArgumentCaptor.forClass(CurrentTxnDetails.class);
+
+    verify(saveTxnDetails)
+            .echequeMasterSave(captor.capture());
+
+    assertEquals(
+            0.0,
+            captor.getValue().getAmount(),
+            0.001
+    );
+}
+```
+
+### Test 10: Exception while fetching data
+
+```java
+@Test
+void testInterestEchequeProcessor_FetchException() {
+
+    when(fetchTxnData.getVendorTxnInvoiceEntity(REF_NO))
+            .thenThrow(new RuntimeException("Database error"));
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("recovery", result);
+
+    verifyNoInteractions(saveTxnDetails);
+    verifyNoInteractions(sequenceService);
+}
+```
+
+### Test 11: Exception while saving e-cheque master
+
+```java
+@Test
+void testInterestEchequeProcessor_SaveException() {
+
+    mockSuccessFlow();
+
+    when(saveTxnDetails.echequeMasterSave(any()))
+            .thenThrow(new RuntimeException("Save failed"));
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("recovery", result);
+
+    verify(saveTxnDetails)
+            .echequeMasterSave(any());
+
+    verify(saveTxnDetails, never())
+            .sbiIbStatusEntitySave(any());
+
+    verify(saveTxnDetails, never())
+            .sbiTransactionEntitySave(any());
+
+    verify(historyEntity, never())
+            .setChildStatus(InterestRequestConstant.PROCESSED);
+}
+```
+
+### Test 12: Exception during sequence generation
+
+```java
+@Test
+void testInterestEchequeProcessor_SequenceException() {
+
+    mockInitialData(InterestRequestConstant.PENDING);
+
+    when(fetchTxnData.getEchequeMasterEntity(REF_NO))
+            .thenReturn(echequeMasterEntity);
+
+    when(historyEntity.getVendorcode())
+            .thenReturn("123");
+
+    when(sequenceService.getEchequeSequence("INT"))
+            .thenThrow(new RuntimeException("Sequence error"));
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(REF_NO);
+
+    assertEquals("recovery", result);
+
+    verify(sequenceService, never()).getOid();
+
+    verifyNoInteractions(saveTxnDetails);
+}
+```
+
+### Test 13: Null reference number
+
+```java
+@Test
+void testInterestEchequeProcessor_NullReference() {
+
+    String result = interestEchequeGenerate
+            .interestEchequeProcessor(null);
+
+    assertEquals("recovery", result);
+
+    verifyNoInteractions(fetchTxnData);
+    verifyNoInteractions(saveTxnDetails);
+}
+```
+
+### 5\. Expected code coverage
+
+| Code section                       | Coverage provided                   |
+| ---------------------------------- | ----------------------------------- |
+| CET reference condition            | Both branches                       |
+| Child status null condition        | Both branches                       |
+| Child status pending condition     | Both branches                       |
+| Vendor code ternary operator       | Both branches                       |
+| Reco generated time null condition | Both branches                       |
+| Interest calculation               | Normal, zero and fractional amounts |
+| Sequence generation                | Success and failure                 |
+| Database save operations           | Success and failure                 |
+| Original transaction update        | Covered                             |
+| Catch block                        | Covered                             |
+| Success return                     | Covered                             |
+| Recovery return                    | Covered                             |
+| setAccountDetails() internal logic | Not covered                         |
+
+These 13 test methods execute 18 test cases, including the parameterized tests.
+
+### 6\. Important observations in your production code
+
+While reviewing your screenshots, I noticed three potential issues.
+
+1\. Using `Double` for financial calculations
+
+```java
+Double interestAmount =
+        invcAmount * interestRate * 0.01 * tenor / 365;
+```
+
+Prefer `BigDecimal` with an explicitly defined rounding policy for banking transactions.
+
+2\. Reversal date is being assigned to itself
+
+```java
+sbiGvfVendorTxnHistoryEntity.setReversalDate(
+        sbiGvfVendorTxnHistoryEntity.getReversalDate()
+);
+```
+
+This does not change the reversal date. Check whether you intended to assign the calculated `reversalDate` variable.
+
+3\. Exception handling and transaction rollback
+
+```java
+catch (Exception e) {
+    log.info("Exception: {}", e.getMessage());
+    return "recovery";
+}
+```
+
+Since your method performs multiple database-save operations, returning `recovery` does not guarantee that previous database operations are rolled back. You should have a separate integration test to validate transactional atomicity.
+
+Coverage limitation: I have intentionally mocked `setAccountDetails()` because its implementation is not visible in the screenshots. The tests are based on the visible code and conventional getter signatures; they have not been compiled against your actual project. Actual JaCoCo coverage must be verified after execution.
