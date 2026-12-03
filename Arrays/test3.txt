@@ -1,0 +1,1373 @@
+Worked for 1m 5s
+
+Below are JUnit 5 and Mockito test cases for `TaskExecutionService.java`, covering the method:
+
+```java
+public void execute(
+        String workflowExId,
+        String stepExId,
+        String referenceNo,
+        String stepId) throws Exception
+```
+
+Since this method returns `void`, we will validate its behaviour using:
+
+* `ArgumentCaptor` to validate the generated transaction and account details.
+
+* `verify()` to validate repository and reader-service calls.
+
+* `ReflectionTestUtils` to validate `STEP_RESULT`.
+
+* `@ParameterizedTest` to cover multiple branches without duplicating code.
+
+### 1\. Test scenarios
+
+| TC  | Scenario                         | Expected behaviour                      |
+| --- | -------------------------------- | --------------------------------------- |
+| 01  | Authorization level is -1        | Cancelled result                        |
+| 02  | Original debit — IM owned        | IM debit account                        |
+| 03  | Original debit — Vendor owned    | Vendor advance account                  |
+| 04  | Original debit — SBI payment     | Actual credit account                   |
+| 05  | Original debit — Non-SBI payment | Zero-filled credit account              |
+| 06  | Interest charges                 | Interest reader invoked                 |
+| 07  | Reverse charges                  | Reverse charges reader invoked          |
+| 08  | Overdue — IM owned               | IM interest debit account               |
+| 09  | Overdue — Vendor owned           | Vendor interest debit account           |
+| 10  | Overdue — Invalid owner          | Exception path                          |
+| 11  | Reversal debit                   | IM debit account lookup                 |
+| 12  | UTR status enquiry               | RTGS reader invoked                     |
+| 13  | Transaction status enquiry       | Enquiry reader invoked                  |
+| 14  | Existing transaction legs        | Reuse existing entity                   |
+| 15  | Transaction legs not found       | Create new entity                       |
+| 16  | Existing enquiry entity          | Reuse enquiry entity                    |
+| 17  | Enquiry entity not found         | Create new enquiry entity               |
+| 18  | Transaction status is 00         | Skip enquiry routing                    |
+| 19  | Transaction status is null       | Skip enquiry routing                    |
+| 20  | Product relationship not found   | Exception path                          |
+| 21  | Repository exception             | Exception path                          |
+| 22  | Invalid scheduler name           | Default switch branch                   |
+| 23  | Successful execution             | Save transaction and set success result |
+
+Note: The screenshots do not show the dependency declarations or the catch-block implementation after line 447. Repository and reader-service class names below are inferred from their field names. Adjust those types to match your actual declarations.
+
+### 2\. Test class setup
+
+Create `TaskExecutionServiceTest.java`.
+
+```java
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+@ExtendWith(MockitoExtension.class)
+class TaskExecutionServiceTest {
+
+    @InjectMocks
+    private TaskExecutionService taskExecutionService;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryRepo sbiGvfVendorTxnHistoryRepo;
+
+    @Mock
+    private EchequeMasterRepo echequeMasterRepo;
+
+    @Mock
+    private VendorTxnInvoiceRepo vendorTxnInvoiceRepo;
+
+    @Mock
+    private ProductRelationshipEntityRepo productRelationshipEntityRepo;
+
+    @Mock
+    private ImMasterRepo imMasterRepo;
+
+    @Mock
+    private VendorDetailsRepo vendorDetailsRepo;
+
+    @Mock
+    private BranchMasterRepo branchMasterRepo;
+
+    @Mock
+    private SbiIbCreditsRepository sbiIbCreditsRepository;
+
+    @Mock
+    private SbiTransactionLegsRepository sbiTransactionLegsRepository;
+
+    @Mock
+    private OriginalDebitDetailsReaderService
+            originalDebitDetailsReaderService;
+
+    @Mock
+    private IntChargesDetailsReaderService
+            intChargesDetailsReaderService;
+
+    @Mock
+    private ReverseChargesDetailsReaderService
+            reverseChargesDetailsReaderService;
+
+    @Mock
+    private OverdueIntChargesDetailsReaderService
+            overdueIntChargesDetailsReaderService;
+
+    @Mock
+    private RTGSEnquiryDetailsReaderService
+            rTGSEnquiryDetailsReaderService;
+
+    @Mock
+    private TransactionEnquiryDetailsReaderService
+            transactionEnquiryDetailsReaderService;
+
+    @Mock
+    private SbiGvfVendorTxnHistoryEntity historyEntity;
+
+    @Mock
+    private EchequeMasterEntity echequeMasterEntity;
+
+    @Mock
+    private VendorTxnInvoiceEntity invoiceEntity;
+
+    @Mock
+    private ProductRelationshipEntity productRelationshipEntity;
+
+    @Mock
+    private IMMasterEntity imMasterEntity;
+
+    @Mock
+    private VendorDetails vendorDetails;
+
+    @Mock
+    private ImAccountDetailsEntity imAccountDetailsEntity;
+
+    @Mock
+    private VendorAccountDetailsEntity vendorAdvanceAccount;
+
+    @Mock
+    private VendorAccountDetailsEntity vendorCreditAccount;
+
+    @Mock
+    private BranchMasterEntity branchMasterEntity;
+
+    @Mock
+    private SbiIbCreditsEntity sbiIbCreditsEntity;
+
+    @Mock
+    private DebitIntAccDetailsRecord debitIntAccDetailsRecord;
+
+    private static final String REF_NO = "EC123456";
+    private static final String ORIGINAL_REF = "EC111111";
+
+    private static final String WORKFLOW_ID = "WF001";
+    private static final String STEP_EX_ID = "STEP001";
+    private static final String STEP_ID = "post_transaction";
+
+    private static final String ENQUIRY_STEP =
+            "create_transaction_status_enquiry_revamp";
+
+    private static final String IM_CODE = "101";
+    private static final Long VENDOR_CODE = 201L;
+
+    // Add the following helper methods and tests here.
+}
+```
+
+### 3\. Common mocking methods
+
+### Mock initial transaction data
+
+```java
+private void mockInitialData(String txnType)
+        throws Exception {
+
+    when(sbiGvfVendorTxnHistoryRepo.findByReferenceNo(REF_NO))
+            .thenReturn(historyEntity);
+
+    when(echequeMasterRepo.findByEchequeNo(REF_NO))
+            .thenReturn(echequeMasterEntity);
+
+    when(echequeMasterEntity.getCurrentAuthLevel())
+            .thenReturn(1);
+
+    when(historyEntity.getOriginalParent())
+            .thenReturn(ORIGINAL_REF);
+
+    when(vendorTxnInvoiceRepo.findByEchequeNo(ORIGINAL_REF))
+            .thenReturn(invoiceEntity);
+
+    when(invoiceEntity.getVndrCode())
+            .thenReturn(VENDOR_CODE);
+
+    when(invoiceEntity.getGvfImCode())
+            .thenReturn(IM_CODE);
+
+    when(productRelationshipEntityRepo.getRefNo(
+            VENDOR_CODE, IM_CODE))
+            .thenReturn(Optional.of(productRelationshipEntity));
+
+    when(historyEntity.getTxnType())
+            .thenReturn(txnType);
+}
+```
+
+### Mock original debit common data
+
+```java
+private void mockOriginalDebitData(String loanOwner)
+        throws Exception {
+
+    when(invoiceEntity.getImCode())
+            .thenReturn(IM_CODE);
+
+    when(imMasterRepo.getImByImCode(101L))
+            .thenReturn(imMasterEntity);
+
+    when(vendorDetailsRepo.getVendorByImCodeAndVendorCode(
+            101L, VENDOR_CODE))
+            .thenReturn(vendorDetails);
+
+    when(productRelationshipEntity.getLoanAcctNoOwnedBy())
+            .thenReturn(loanOwner);
+
+    when(vendorDetails.getAccountDetails())
+            .thenReturn(List.of(vendorCreditAccount));
+
+    when(vendorCreditAccount.getAccountType())
+            .thenReturn("Credit Account");
+
+    when(vendorCreditAccount.getAccountNo())
+            .thenReturn("22222222222");
+
+    when(vendorCreditAccount.getBranchCode())
+            .thenReturn("002");
+
+    when(vendorCreditAccount.getIfscCode())
+            .thenReturn("SBIN0000002");
+
+    when(vendorDetails.getVendorName())
+            .thenReturn("TEST VENDOR");
+
+    when(vendorDetails.getAddress1())
+            .thenReturn("Mumbai");
+
+    when(vendorDetails.getAddress2())
+            .thenReturn("Maharashtra");
+}
+```
+
+### Mock IM-owned debit account
+
+```java
+private void mockImAccountDetails() throws Exception {
+
+    when(imMasterEntity.getAccountDetails())
+            .thenReturn(List.of(imAccountDetailsEntity));
+
+    when(imAccountDetailsEntity.getAccountType())
+            .thenReturn("Advance Account");
+
+    when(imAccountDetailsEntity.getAccountNo())
+            .thenReturn("11111111111");
+
+    when(imAccountDetailsEntity.getBranchCode())
+            .thenReturn("001");
+
+    when(branchMasterRepo.findByBranchCode("001"))
+            .thenReturn(branchMasterEntity);
+
+    when(branchMasterEntity.getNeftIFSCCode())
+            .thenReturn("SBIN0000001");
+
+    when(imMasterEntity.getImName())
+            .thenReturn("TEST IM");
+
+    when(imMasterEntity.getPrimaryMobileNo())
+            .thenReturn("9999999999");
+
+    when(imMasterEntity.getPrimaryEmailId())
+            .thenReturn("im@example.com");
+
+    when(imMasterEntity.getAddress1())
+            .thenReturn("Mumbai");
+
+    when(imMasterEntity.getAddress2())
+            .thenReturn("Maharashtra");
+}
+```
+
+### Mock vendor-owned debit account
+
+```java
+private void mockVendorAccountDetails() throws Exception {
+
+    when(vendorDetails.getAccountDetails())
+            .thenReturn(List.of(
+                    vendorAdvanceAccount,
+                    vendorCreditAccount
+            ));
+
+    when(vendorAdvanceAccount.getAccountType())
+            .thenReturn("Vendors Advance Account");
+
+    when(vendorAdvanceAccount.getAccountNo())
+            .thenReturn("33333333333");
+
+    when(vendorAdvanceAccount.getBranchCode())
+            .thenReturn("003");
+
+    when(branchMasterRepo.findByBranchCode("003"))
+            .thenReturn(branchMasterEntity);
+
+    when(branchMasterEntity.getNeftIFSCCode())
+            .thenReturn("SBIN0000003");
+
+    when(vendorDetails.getMobileNo())
+            .thenReturn("9999999999");
+
+    when(vendorDetails.getEmailId())
+            .thenReturn("vendor@example.com");
+}
+```
+
+### Mock non-original-debit credit details
+
+Used for interest, reversal, overdue and enquiry transactions.
+
+```java
+private void mockCreditDetails() throws Exception {
+
+    when(sbiIbCreditsRepository.findByReferenceNo(REF_NO))
+            .thenReturn(sbiIbCreditsEntity);
+
+    when(sbiIbCreditsEntity.getAccountNo())
+            .thenReturn("22222222222");
+
+    when(sbiIbCreditsEntity.getBranchCode())
+            .thenReturn("002");
+}
+```
+
+### Mock debit details from e-cheque master
+
+```java
+private void mockMasterDebitDetails() {
+
+    when(echequeMasterEntity.getAccountNo())
+            .thenReturn("11111111111");
+
+    when(echequeMasterEntity.getBranchCode())
+            .thenReturn("001");
+}
+```
+
+### Mock debit interest account
+
+```java
+private void mockDebitInterestAccount() {
+
+    when(debitIntAccDetailsRecord.AccNumber())
+            .thenReturn("44444444444");
+
+    when(debitIntAccDetailsRecord.BranchCode())
+            .thenReturn("004");
+}
+```
+
+### Common successful transaction setup
+
+```java
+private void mockNewTransactionLegs() {
+
+    when(sbiTransactionLegsRepository.findById(any()))
+            .thenReturn(Optional.empty());
+
+    when(echequeMasterEntity.getEchequeAmount())
+            .thenReturn(10000.0);
+}
+```
+
+### Common execute and verification methods
+
+```java
+private void execute() throws Exception {
+
+    taskExecutionService.execute(
+            WORKFLOW_ID,
+            STEP_EX_ID,
+            REF_NO,
+            STEP_ID
+    );
+}
+
+private void assertSuccess() {
+
+    assertEquals(
+            EvfsConstant.SUCCESS_RESULT,
+            ReflectionTestUtils.getField(
+                    taskExecutionService,
+                    "STEP_RESULT"
+            )
+    );
+}
+
+private SbiTransactionLegsEntity getSavedTransaction() {
+
+    ArgumentCaptor<SbiTransactionLegsEntity> captor =
+            ArgumentCaptor.forClass(
+                    SbiTransactionLegsEntity.class
+            );
+
+    verify(sbiTransactionLegsRepository)
+            .saveAndFlush(captor.capture());
+
+    return captor.getValue();
+}
+```
+
+### 4\. Actual test cases
+
+### Test 1: Cancelled transaction
+
+Covers `currentAuthLevel == -1`.
+
+```java
+@Test
+void testExecute_CancelledTransaction() throws Exception {
+
+    when(sbiGvfVendorTxnHistoryRepo.findByReferenceNo(REF_NO))
+            .thenReturn(historyEntity);
+
+    when(echequeMasterRepo.findByEchequeNo(REF_NO))
+            .thenReturn(echequeMasterEntity);
+
+    when(echequeMasterEntity.getCurrentAuthLevel())
+            .thenReturn(-1);
+
+    execute();
+
+    assertEquals(
+            EvfsConstant.CANCELLED_RESULT,
+            ReflectionTestUtils.getField(
+                    taskExecutionService,
+                    "STEP_RESULT"
+            )
+    );
+
+    verifyNoInteractions(vendorTxnInvoiceRepo);
+    verifyNoInteractions(productRelationshipEntityRepo);
+    verifyNoInteractions(sbiTransactionLegsRepository);
+}
+```
+
+### Test 2: Original debit — IM-owned account
+
+Covers the IM advance account and vendor credit account mapping.
+
+```java
+@Test
+void testExecute_OriginalDebit_ImOwned() throws Exception {
+
+    mockInitialData(EvfsConstant.ORIGINAL_DEBIT);
+
+    mockOriginalDebitData("IM");
+    mockImAccountDetails();
+    mockNewTransactionLegs();
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn(EvfsConstant.SBI);
+
+    when(originalDebitDetailsReaderService
+            .getOrignailChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    SbiTransactionLegsEntity result = getSavedTransaction();
+
+    assertEquals("11111111111", result.getDebitAccountNo());
+    assertEquals("001", result.getDebitBranchCode());
+
+    assertEquals("22222222222", result.getCreditAccountNo());
+    assertEquals("002", result.getCreditBranchCode());
+
+    assertEquals(REF_NO, result.getOriginalDebitReferenceNo());
+    assertEquals("post_auth", result.getWorkflowId());
+    assertEquals("Debit", result.getTransactionType());
+    assertEquals("Core", result.getBankSystem());
+    assertEquals("Y", result.getBypassTriggers());
+
+    assertEquals(10000.0, result.getAmount(), 0.001);
+
+    assertNotNull(result.getCreationTime());
+    assertNotNull(result.getLastModTime());
+    assertNotNull(result.getSbiTransactionLegsKey());
+
+    verifyNoInteractions(sbiIbCreditsRepository);
+}
+```
+
+Here, `invocation.getArgument(3)` returns the same transaction legs entity passed to the reader service. This also allows the remaining setters in your production method to execute normally.
+
+### Test 3: Original debit — Vendor-owned account
+
+```java
+@Test
+void testExecute_OriginalDebit_VendorOwned()
+        throws Exception {
+
+    mockInitialData(EvfsConstant.ORIGINAL_DEBIT);
+
+    mockOriginalDebitData("Vendor");
+    mockVendorAccountDetails();
+    mockNewTransactionLegs();
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn(EvfsConstant.SBI);
+
+    when(originalDebitDetailsReaderService
+            .getOrignailChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    SbiTransactionLegsEntity result = getSavedTransaction();
+
+    assertEquals("33333333333", result.getDebitAccountNo());
+    assertEquals("003", result.getDebitBranchCode());
+
+    assertEquals("22222222222", result.getCreditAccountNo());
+    assertEquals("002", result.getCreditBranchCode());
+}
+```
+
+### Test 4: Original debit — Non-SBI transaction
+
+Covers the condition where the credit account and branch code are populated with zeros.
+
+```java
+@Test
+void testExecute_OriginalDebit_NonSbi()
+        throws Exception {
+
+    mockInitialData(EvfsConstant.ORIGINAL_DEBIT);
+
+    mockOriginalDebitData("IM");
+    mockImAccountDetails();
+    mockNewTransactionLegs();
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn("NEFT");
+
+    when(originalDebitDetailsReaderService
+            .getOrignailChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    SbiTransactionLegsEntity result = getSavedTransaction();
+
+    assertEquals("00000", result.getCreditBranchCode());
+
+    assertTrue(
+            result.getCreditAccountNo().matches("0+")
+    );
+
+    assertEquals("11111111111", result.getDebitAccountNo());
+}
+```
+
+### Test 5: Interest charges
+
+Covers `EvfsConstant.INTEREST_CHARGES`.
+
+```java
+@Test
+void testExecute_InterestCharges() throws Exception {
+
+    mockInitialData(EvfsConstant.INTEREST_CHARGES);
+
+    mockCreditDetails();
+    mockMasterDebitDetails();
+    mockNewTransactionLegs();
+
+    when(intChargesDetailsReaderService
+            .getIntChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    verify(intChargesDetailsReaderService)
+            .getIntChargesTxnDetails(
+                    eq(REF_NO),
+                    eq(WORKFLOW_ID),
+                    eq(STEP_EX_ID),
+                    any(),
+                    eq(historyEntity),
+                    eq(echequeMasterEntity),
+                    eq(invoiceEntity),
+                    anyMap()
+            );
+
+    SbiTransactionLegsEntity result = getSavedTransaction();
+
+    assertEquals("11111111111", result.getDebitAccountNo());
+    assertEquals("22222222222", result.getCreditAccountNo());
+
+    verifyNoInteractions(originalDebitDetailsReaderService);
+}
+```
+
+### Test 6: Reverse charges
+
+```java
+@Test
+void testExecute_ReverseCharges() throws Exception {
+
+    mockInitialData(EvfsConstant.REVERSE_CHARGES);
+
+    mockCreditDetails();
+    mockMasterDebitDetails();
+    mockNewTransactionLegs();
+
+    when(reverseChargesDetailsReaderService
+            .getReverseChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    verify(reverseChargesDetailsReaderService)
+            .getReverseChargesTxnDetails(
+                    eq(REF_NO),
+                    eq(WORKFLOW_ID),
+                    eq(STEP_EX_ID),
+                    any(),
+                    eq(historyEntity),
+                    eq(echequeMasterEntity),
+                    eq(invoiceEntity),
+                    anyMap()
+            );
+
+    getSavedTransaction();
+}
+```
+
+### Test 7: Overdue interest — IM-owned and Vendor-owned
+
+A parameterized test covers both conditions.
+
+```java
+@ParameterizedTest
+@ValueSource(strings = {"IM", "Vendor"})
+void testExecute_OverdueInterest(String interestOwner)
+        throws Exception {
+
+    mockInitialData(EvfsConstant.OVER_DUE);
+
+    mockCreditDetails();
+    mockDebitInterestAccount();
+    mockNewTransactionLegs();
+
+    when(productRelationshipEntity.getInterestOwnedBy())
+            .thenReturn(interestOwner);
+
+    if ("IM".equalsIgnoreCase(interestOwner)) {
+
+        when(historyEntity.getIndmCode())
+                .thenReturn(IM_CODE);
+
+        when(imMasterRepo.getImDebitAccDetails(
+                IM_CODE,
+                UtilityConstants.DEBIT_INTEREST_ACC))
+                .thenReturn(debitIntAccDetailsRecord);
+
+    } else {
+
+        when(historyEntity.getVendorcode())
+                .thenReturn("201");
+
+        when(imMasterRepo.getVendorDebitIntAccDetails(
+                "201",
+                UtilityConstants.DEBIT_INTEREST_ACC))
+                .thenReturn(debitIntAccDetailsRecord);
+    }
+
+    when(overdueIntChargesDetailsReaderService
+            .getOverdueIntChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    SbiTransactionLegsEntity result = getSavedTransaction();
+
+    assertEquals("44444444444", result.getDebitAccountNo());
+    assertEquals("004", result.getDebitBranchCode());
+
+    assertEquals("22222222222", result.getCreditAccountNo());
+
+    if ("IM".equalsIgnoreCase(interestOwner)) {
+
+        verify(imMasterRepo).getImDebitAccDetails(
+                IM_CODE,
+                UtilityConstants.DEBIT_INTEREST_ACC
+        );
+
+    } else {
+
+        verify(imMasterRepo).getVendorDebitIntAccDetails(
+                "201",
+                UtilityConstants.DEBIT_INTEREST_ACC
+        );
+    }
+}
+```
+
+### Test 8: Reversal debit account mapping
+
+The visible code contains a `REVERSAL_DEBIT` account-selection branch but does not show a corresponding switch case. To test successful routing without assuming that case exists, this test uses the transaction-status-enquiry path.
+
+```java
+@Test
+void testExecute_ReversalDebit() throws Exception {
+
+    mockInitialData(EvfsConstant.REVERSAL_DEBIT);
+
+    mockCreditDetails();
+    mockDebitInterestAccount();
+
+    when(historyEntity.getIndmCode())
+            .thenReturn(IM_CODE);
+
+    when(imMasterRepo.getImDebitAccDetails(
+            IM_CODE,
+            UtilityConstants.DEBIT_ACC))
+            .thenReturn(debitIntAccDetailsRecord);
+
+    SbiTransactionLegsEntity existing =
+            new SbiTransactionLegsEntity();
+
+    existing.setTransactionStatus("99");
+
+    when(sbiTransactionLegsRepository.findById(any()))
+            .thenReturn(
+                    Optional.of(existing),
+                    Optional.empty()
+            );
+
+    when(transactionEnquiryDetailsReaderService
+            .getTransactionEnquiryDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    taskExecutionService.execute(
+            WORKFLOW_ID,
+            STEP_EX_ID,
+            REF_NO,
+            ENQUIRY_STEP
+    );
+
+    assertSuccess();
+
+    verify(imMasterRepo).getImDebitAccDetails(
+            IM_CODE,
+            UtilityConstants.DEBIT_ACC
+    );
+
+    SbiTransactionLegsEntity result = getSavedTransaction();
+
+    assertEquals("44444444444", result.getDebitAccountNo());
+    assertEquals("004", result.getDebitBranchCode());
+}
+```
+
+### Test 9: UTR status enquiry
+
+```java
+@Test
+void testExecute_UTRStatusEnquiry() throws Exception {
+
+    mockInitialData(EvfsConstant.UTR_STATUS_ENQUIRY);
+
+    mockCreditDetails();
+    mockMasterDebitDetails();
+    mockNewTransactionLegs();
+
+    when(rTGSEnquiryDetailsReaderService
+            .getRTGSEnquiryDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), nullable(SbiTransactionLegsEntity.class),
+                    any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    verify(rTGSEnquiryDetailsReaderService)
+            .getRTGSEnquiryDetails(
+                    eq(REF_NO),
+                    eq(WORKFLOW_ID),
+                    eq(STEP_EX_ID),
+                    any(),
+                    isNull(),
+                    eq(historyEntity),
+                    eq(echequeMasterEntity),
+                    eq(invoiceEntity),
+                    anyMap()
+            );
+
+    getSavedTransaction();
+}
+```
+
+### Test 10: Transaction status enquiry — New and existing enquiry entity
+
+Covers both branches of the enquiry entity lookup.
+
+```java
+@ParameterizedTest
+@ValueSource(booleans = {true, false})
+void testExecute_TransactionStatusEnquiry(
+        boolean enquiryExists) throws Exception {
+
+    mockInitialData(EvfsConstant.INTEREST_CHARGES);
+
+    mockCreditDetails();
+    mockMasterDebitDetails();
+
+    SbiTransactionLegsEntity postTransaction =
+            new SbiTransactionLegsEntity();
+
+    postTransaction.setTransactionStatus("99");
+
+    SbiTransactionLegsEntity enquiryEntity =
+            new SbiTransactionLegsEntity();
+
+    SbiTransactionLegsKey postKey =
+            new SbiTransactionLegsKey(
+                    REF_NO,
+                    "post_transaction"
+            );
+
+    SbiTransactionLegsKey enquiryKey =
+            new SbiTransactionLegsKey(
+                    REF_NO,
+                    "transaction_status_enquiry_revamp"
+            );
+
+    when(sbiTransactionLegsRepository.findById(postKey))
+            .thenReturn(Optional.of(postTransaction));
+
+    when(sbiTransactionLegsRepository.findById(enquiryKey))
+            .thenReturn(enquiryExists
+                    ? Optional.of(enquiryEntity)
+                    : Optional.empty());
+
+    when(transactionEnquiryDetailsReaderService
+            .getTransactionEnquiryDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    taskExecutionService.execute(
+            WORKFLOW_ID,
+            STEP_EX_ID,
+            REF_NO,
+            ENQUIRY_STEP
+    );
+
+    assertSuccess();
+
+    ArgumentCaptor<SbiTransactionLegsEntity> enquiryCaptor =
+            ArgumentCaptor.forClass(
+                    SbiTransactionLegsEntity.class
+            );
+
+    verify(transactionEnquiryDetailsReaderService)
+            .getTransactionEnquiryDetails(
+                    eq(REF_NO),
+                    eq(WORKFLOW_ID),
+                    eq(STEP_EX_ID),
+                    same(postTransaction),
+                    enquiryCaptor.capture(),
+                    eq(historyEntity),
+                    eq(echequeMasterEntity),
+                    eq(invoiceEntity),
+                    anyMap()
+            );
+
+    if (enquiryExists) {
+
+        assertSame(enquiryEntity, enquiryCaptor.getValue());
+
+    } else {
+
+        assertNotNull(enquiryCaptor.getValue());
+
+        assertEquals(
+                enquiryKey,
+                enquiryCaptor.getValue()
+                        .getSbiTransactionLegsKey()
+        );
+    }
+
+    verifyNoInteractions(intChargesDetailsReaderService);
+
+    verify(sbiTransactionLegsRepository)
+            .saveAndFlush(postTransaction);
+}
+```
+
+### Test 11: Transaction status is `00` or null
+
+Verifies that the transaction is not routed to the enquiry reader.
+
+```java
+@ParameterizedTest
+@org.junit.jupiter.params.provider.NullSource
+@ValueSource(strings = {"00"})
+void testExecute_SkipStatusEnquiry(String status)
+        throws Exception {
+
+    mockInitialData(EvfsConstant.INTEREST_CHARGES);
+
+    mockCreditDetails();
+    mockMasterDebitDetails();
+
+    SbiTransactionLegsEntity existing =
+            new SbiTransactionLegsEntity();
+
+    existing.setTransactionStatus(status);
+
+    when(sbiTransactionLegsRepository.findById(any()))
+            .thenReturn(Optional.of(existing));
+
+    when(intChargesDetailsReaderService
+            .getIntChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    taskExecutionService.execute(
+            WORKFLOW_ID,
+            STEP_EX_ID,
+            REF_NO,
+            ENQUIRY_STEP
+    );
+
+    assertSuccess();
+
+    verifyNoInteractions(transactionEnquiryDetailsReaderService);
+
+    verify(sbiTransactionLegsRepository, times(1))
+            .findById(any());
+
+    verify(sbiTransactionLegsRepository)
+            .saveAndFlush(existing);
+}
+```
+
+### Test 12: IM secondary mobile and email fallback
+
+Covers the ternary conditions used while preparing remitter details.
+
+```java
+@Test
+@SuppressWarnings({"unchecked", "rawtypes"})
+void testExecute_ImSecondaryContactDetails()
+        throws Exception {
+
+    mockInitialData(EvfsConstant.ORIGINAL_DEBIT);
+
+    mockOriginalDebitData("IM");
+    mockImAccountDetails();
+    mockNewTransactionLegs();
+
+    when(imMasterEntity.getPrimaryMobileNo())
+            .thenReturn(null);
+
+    when(imMasterEntity.getSecondaryMobileNo())
+            .thenReturn("8888888888");
+
+    when(imMasterEntity.getPrimaryEmailId())
+            .thenReturn(null);
+
+    when(imMasterEntity.getSecondaryEmailId())
+            .thenReturn("secondary@example.com");
+
+    when(imMasterEntity.getAddress1())
+            .thenReturn(null);
+
+    when(imMasterEntity.getAddress2())
+            .thenReturn("");
+
+    when(invoiceEntity.getPymtIdfr())
+            .thenReturn(EvfsConstant.SBI);
+
+    when(originalDebitDetailsReaderService
+            .getOrignailChargesTxnDetails(
+                    anyString(), anyString(), anyString(),
+                    any(), any(), any(), any(), anyMap()))
+            .thenAnswer(invocation ->
+                    invocation.getArgument(3));
+
+    execute();
+
+    assertSuccess();
+
+    ArgumentCaptor<Map<String, String>> mapCaptor =
+            ArgumentCaptor.forClass((Class) Map.class);
+
+    verify(originalDebitDetailsReaderService)
+            .getOrignailChargesTxnDetails(
+                    eq(REF_NO),
+                    eq(WORKFLOW_ID),
+                    eq(STEP_EX_ID),
+                    any(),
+                    eq(historyEntity),
+                    eq(echequeMasterEntity),
+                    eq(invoiceEntity),
+                    mapCaptor.capture()
+            );
+
+    Map<String, String> result = mapCaptor.getValue();
+
+    assertEquals(
+            "8888888888",
+            result.get("REMITTER_MOBILE_NUMBER")
+    );
+
+    assertEquals(
+            "secondary@example.com",
+            result.get("REMITTER_EMAIL_ID")
+    );
+
+    assertTrue(result.get("REMITTERS_ADDRESS_1").isBlank());
+    assertTrue(result.get("REMITTERS_ADDRESS_2").isBlank());
+}
+```
+
+### 5\. Exception test cases
+
+The catch-block body is missing from the screenshots. The following helper verifies that processing failed before saving, regardless of whether the catch block propagates or handles the exception. Once you confirm the catch-block behaviour, replace it with the appropriate `assertThrows()` or recovery-result assertion.
+
+```java
+private void executeFailurePath() {
+
+    try {
+        execute();
+    } catch (Exception e) {
+        // The final exception contract is not visible.
+    }
+
+    verify(sbiTransactionLegsRepository, never())
+            .saveAndFlush(any());
+}
+```
+
+### Test 13: Product relationship not found
+
+```java
+@Test
+void testExecute_ProductRelationshipNotFound()
+        throws Exception {
+
+    when(sbiGvfVendorTxnHistoryRepo.findByReferenceNo(REF_NO))
+            .thenReturn(historyEntity);
+
+    when(echequeMasterRepo.findByEchequeNo(REF_NO))
+            .thenReturn(echequeMasterEntity);
+
+    when(echequeMasterEntity.getCurrentAuthLevel())
+            .thenReturn(1);
+
+    when(historyEntity.getOriginalParent())
+            .thenReturn(ORIGINAL_REF);
+
+    when(vendorTxnInvoiceRepo.findByEchequeNo(ORIGINAL_REF))
+            .thenReturn(invoiceEntity);
+
+    when(invoiceEntity.getVndrCode())
+            .thenReturn(VENDOR_CODE);
+
+    when(invoiceEntity.getGvfImCode())
+            .thenReturn(IM_CODE);
+
+    when(productRelationshipEntityRepo.getRefNo(
+            VENDOR_CODE, IM_CODE))
+            .thenReturn(Optional.empty());
+
+    executeFailurePath();
+
+    verifyNoInteractions(originalDebitDetailsReaderService);
+    verifyNoInteractions(intChargesDetailsReaderService);
+}
+```
+
+### Test 14: Invalid interest owner
+
+```java
+@Test
+void testExecute_InvalidInterestOwner()
+        throws Exception {
+
+    mockInitialData(EvfsConstant.OVER_DUE);
+
+    mockCreditDetails();
+
+    when(productRelationshipEntity.getInterestOwnedBy())
+            .thenReturn("INVALID");
+
+    executeFailurePath();
+
+    verifyNoInteractions(overdueIntChargesDetailsReaderService);
+}
+```
+
+### Test 15: Invalid scheduler name
+
+Covers the default branch of the switch statement.
+
+```java
+@Test
+void testExecute_InvalidSchedulerName()
+        throws Exception {
+
+    mockInitialData("INVALID_SCHEDULER");
+
+    mockCreditDetails();
+    mockMasterDebitDetails();
+
+    when(sbiTransactionLegsRepository.findById(any()))
+            .thenReturn(Optional.empty());
+
+    executeFailurePath();
+
+    verifyNoInteractions(
+            originalDebitDetailsReaderService,
+            intChargesDetailsReaderService,
+            reverseChargesDetailsReaderService,
+            overdueIntChargesDetailsReaderService,
+            rTGSEnquiryDetailsReaderService,
+            transactionEnquiryDetailsReaderService
+    );
+}
+```
+
+### Test 16: Database fetching exception
+
+```java
+@Test
+void testExecute_DatabaseException()
+        throws Exception {
+
+    when(sbiGvfVendorTxnHistoryRepo.findByReferenceNo(REF_NO))
+            .thenThrow(new RuntimeException("Database error"));
+
+    executeFailurePath();
+
+    verifyNoInteractions(echequeMasterRepo);
+    verifyNoInteractions(vendorTxnInvoiceRepo);
+}
+```
+
+### Test 17: Vendor email is null
+
+Your current condition can throw a `NullPointerException` when the primary email is null.
+
+```java
+@Test
+void testExecute_VendorEmailNull() throws Exception {
+
+    mockInitialData(EvfsConstant.ORIGINAL_DEBIT);
+
+    // Only mock data consumed before the exception.
+
+    when(invoiceEntity.getImCode())
+            .thenReturn(IM_CODE);
+
+    when(vendorDetailsRepo.getVendorByImCodeAndVendorCode(
+            101L, VENDOR_CODE))
+            .thenReturn(vendorDetails);
+
+    when(productRelationshipEntity.getLoanAcctNoOwnedBy())
+            .thenReturn("Vendor");
+
+    when(vendorDetails.getAccountDetails())
+            .thenReturn(List.of(vendorAdvanceAccount));
+
+    when(vendorAdvanceAccount.getAccountType())
+            .thenReturn("Vendors Advance Account");
+
+    when(vendorAdvanceAccount.getBranchCode())
+            .thenReturn("003");
+
+    when(branchMasterRepo.findByBranchCode("003"))
+            .thenReturn(branchMasterEntity);
+
+    when(vendorDetails.getEmailId())
+            .thenReturn(null);
+
+    executeFailurePath();
+
+    verify(vendorDetails, never()).getSecondaryEmailId();
+
+    verifyNoInteractions(originalDebitDetailsReaderService);
+}
+```
+
+### 6\. Expected coverage
+
+| Code section                             | Coverage targeted |
+| ---------------------------------------- | ----------------- |
+| Cancelled transaction                    | Covered           |
+| Original debit IM account                | Covered           |
+| Original debit Vendor account            | Covered           |
+| SBI and Non-SBI payment                  | Both branches     |
+| Primary and secondary IM contact details | Both branches     |
+| Null and blank IM address                | Covered           |
+| Interest charges                         | Covered           |
+| Reverse charges                          | Covered           |
+| Reversal debit account selection         | Covered           |
+| Overdue IM and Vendor                    | Both branches     |
+| Invalid interest owner                   | Covered           |
+| UTR enquiry                              | Covered           |
+| Transaction status enquiry               | Covered           |
+| Existing and new transaction entity      | Both branches     |
+| Existing and new enquiry entity          | Both branches     |
+| Transaction status null and 00           | Covered           |
+| Default switch condition                 | Covered           |
+| Exception paths                          | Partially covered |
+| Final database save                      | Covered           |
+
+Total: 17 test methods executing 20 test cases.
+
+### 7\. Bugs identified in your production code
+
+### Bug 1: Incorrect email null validation
+
+Your existing code:
+
+```java
+(vendorDetails.getEmailId() != null
+        || vendorDetails.getEmailId().isBlank())
+        ? vendorDetails.getEmailId()
+        : vendorDetails.getSecondaryEmailId();
+```
+
+Problems:
+
+* Null email throws `NullPointerException`.
+
+* Blank email returns the blank primary email.
+
+* Secondary email is never selected normally.
+
+Correct implementation:
+
+```java
+(vendorDetails.getEmailId() != null
+        && !vendorDetails.getEmailId().isBlank())
+        ? vendorDetails.getEmailId()
+        : vendorDetails.getSecondaryEmailId();
+```
+
+### Bug 2: Duplicate map key
+
+You are storing both addresses using the same key.
+
+```java
+accountDetailsMap.put("BENEFICIARY_ADDRESS", address1);
+
+accountDetailsMap.put("BENEFICIARY_ADDRESS", address2);
+```
+
+The second value overwrites the first.
+
+Use distinct keys, provided they match your downstream request contract:
+
+```java
+accountDetailsMap.put("BENEFICIARY_ADDRESS_1", address1);
+
+accountDetailsMap.put("BENEFICIARY_ADDRESS_2", address2);
+```
+
+### Bug 3: Null validation performed too late
+
+You are accessing:
+
+```java
+sbiGvfVendorTxnHistoryEntity.getOriginalParent();
+```
+
+before checking:
+
+```java
+Objects.nonNull(sbiGvfVendorTxnHistoryEntity)
+```
+
+Perform null validation immediately after fetching the entity. Otherwise, your later null check cannot prevent the earlier exception.
+
+### 8\. Execute the test cases
+
+Run only this test class:
+
+```bash
+mvn test -Dtest=TaskExecutionServiceTest
+```
+
+Generate the JaCoCo report, if JaCoCo is configured in your project:
+
+```bash
+mvn clean test jacoco:report
+```
+
+Important: These tests retain Mockito's default strict stubbing behaviour. I have avoided unnecessary mocks in the early-return and exception tests. The tests have not been compiled against your project; verify repository types, entity getter signatures, account collection types (`List` versus `Set`), and the missing catch-block implementation before execution.
